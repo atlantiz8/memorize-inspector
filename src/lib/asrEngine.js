@@ -1,4 +1,62 @@
 import { gradioUploadBlob, gradioCallEndpoint } from './gradioRest';
+import { encodeWavFromFloat32 } from './audioRecorder';
+
+const QUOTA_KEY = 'mi_blackbear_quota_until';
+const QUOTA_COOLDOWN_MS = 60 * 60 * 1000;
+
+export function isBlackBearQuotaCoolingDown() {
+  try {
+    return Number(localStorage.getItem(QUOTA_KEY) || 0) > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+export function markBlackBearQuotaExhausted() {
+  try {
+    localStorage.setItem(QUOTA_KEY, String(Date.now() + QUOTA_COOLDOWN_MS));
+  } catch {
+    // ignore
+  }
+}
+
+export function isQuotaError(msg) {
+  return /quota|exceeded|ZeroGPU|GPU task|rate.?limit|耗尽|額度|额度/i.test(String(msg || ''));
+}
+
+/**
+ * Verify a whole recitation with BlackBear-ASR in as few calls as possible.
+ * The HF Space reserves ~60s of ZeroGPU quota per call regardless of clip length,
+ * so we send <=50s segments once at the end instead of one call per phrase.
+ */
+export async function verifyFullRecordingWithBlackBear(pcm16k, settings, hotwords = [], onProgress) {
+  if (!pcm16k || pcm16k.length < 16000) return '';
+  if (isBlackBearQuotaCoolingDown()) {
+    throw new Error('BlackBear quota cooling down');
+  }
+  const SEG = 16000 * 50;
+  const total = Math.ceil(pcm16k.length / SEG);
+  const parts = [];
+  for (let i = 0; i < total; i++) {
+    onProgress?.(i + 1, total);
+    const seg = pcm16k.subarray(i * SEG, Math.min(pcm16k.length, (i + 1) * SEG));
+    if (seg.length < 8000) continue;
+    try {
+      const text = await transcribeWithBlackBearHF(encodeWavFromFloat32(seg), {
+        spaceId: settings.hfSpaceId,
+        hfToken: settings.hfToken,
+        hotwords: settings.useHotwords ? hotwords : [],
+      });
+      if (text && !text.includes('沒有語音') && !text.includes('没有语音')) {
+        parts.push(text);
+      }
+    } catch (err) {
+      if (isQuotaError(err?.message)) markBlackBearQuotaExhausted();
+      throw err;
+    }
+  }
+  return parts.join('');
+}
 
 /**
  * Transcribe a WAV chunk using OpenFormosa BlackBear-ASR on Hugging Face Spaces
@@ -105,6 +163,8 @@ export class AsrSessionOrchestrator {
     this.pendingJobs = 0;
     this.jobChain = Promise.resolve();
     this.blackBearFallbackTriggered = false;
+    this.webSpeechRunning = false;
+    this.consecutiveFailures = 0;
 
     this.unverifiedFinals = '';
     this.currentInterim = '';
@@ -114,9 +174,18 @@ export class AsrSessionOrchestrator {
   start() {
     this.active = true;
     const mode = this.settings.asrMode;
-    const avoidDualMicOnIOS = mode === 'hybrid' && isAppleTouchDevice();
+    const coolingDown = isBlackBearQuotaCoolingDown();
+    if (coolingDown && mode !== 'blackbear-self' && mode !== 'webspeech') {
+      this.blackBearFallbackTriggered = true;
+    }
+    // iPad: avoid two mic consumers unless BlackBear is unavailable anyway
+    const avoidDualMicOnIOS = mode === 'hybrid' && isAppleTouchDevice() && !coolingDown;
 
-    if (mode === 'webspeech' || (mode === 'hybrid' && !avoidDualMicOnIOS)) {
+    if (
+      mode === 'webspeech' ||
+      this.blackBearFallbackTriggered ||
+      (mode === 'hybrid' && !avoidDualMicOnIOS)
+    ) {
       if (isWebSpeechSupported()) {
         this._startWebSpeech();
       } else if (mode === 'webspeech') {
@@ -127,12 +196,17 @@ export class AsrSessionOrchestrator {
       }
     }
 
-    if (mode === 'hybrid') {
+    if (this.blackBearFallbackTriggered) {
+      this.onStatusChange?.({
+        level: 'warning',
+        message: 'BlackBear 免费 GPU 额度冷却中（约 1 小时），本次使用浏览器大马华语引擎判断。',
+      });
+    } else if (mode === 'hybrid') {
       this.onStatusChange?.({
         level: 'ready',
         message: avoidDualMicOnIOS
           ? 'BlackBear-ASR 平板语音监听已就绪，请开始背诵'
-          : 'BlackBear-ASR + 大马华语即时预览已就绪，请开始背诵',
+          : '大马华语即时判断已就绪（交卷后 BlackBear 整段复核），请开始背诵',
       });
     } else if (mode === 'blackbear-hf') {
       this.onStatusChange?.({
@@ -226,6 +300,7 @@ export class AsrSessionOrchestrator {
     try {
       rec.start();
       this.recognition = rec;
+      this.webSpeechRunning = true;
     } catch (err) {
       console.warn('Failed to start WebSpeech:', err);
     }
@@ -234,6 +309,10 @@ export class AsrSessionOrchestrator {
   handleVadChunk({ wavBlob, startMs, endMs }) {
     const mode = this.settings.asrMode;
     if (mode === 'webspeech' || this.blackBearFallbackTriggered) {
+      return;
+    }
+    // Hybrid with live browser speech: BlackBear verifies once after finishing (saves GPU quota)
+    if (mode === 'hybrid' && this.webSpeechRunning) {
       return;
     }
 
@@ -265,6 +344,7 @@ export class AsrSessionOrchestrator {
           });
         }
 
+        this.consecutiveFailures = 0;
         if (text && !text.includes('沒有語音') && !text.includes('没有语音')) {
           this.onTranscriptLog?.({ engine: 'BlackBear-ASR', text });
           this.onCommit?.(text, startMs, endMs);
@@ -272,28 +352,33 @@ export class AsrSessionOrchestrator {
         }
       } catch (err) {
         const msg = String(err?.message || err || '');
-        const isQuota = /quota|rate|exceeded|ZeroGPU/i.test(msg);
+        const isQuota = isQuotaError(msg);
+        this.consecutiveFailures += 1;
 
-        if (mode === 'hybrid' && backupWebSpeechText) {
+        if (backupWebSpeechText) {
           this.onTranscriptLog?.({ engine: 'zh-MY (备用)', text: backupWebSpeechText });
           this.onCommit?.(backupWebSpeechText, startMs, endMs);
-          if (isQuota) {
-            this.blackBearFallbackTriggered = true;
-            this.onStatusChange?.({
-              level: 'warning',
-              message:
-                'Hugging Face 免费 GPU 今日额度已满，已自动切换至大马华语即时引擎。',
-            });
-            return;
-          }
-        } else {
-          this.onStatusChange?.({
-            level: 'error',
-            message: isQuota
-              ? 'BlackBear 免费 GPU 额度暂时用尽：可在右上角「设置」填入免费 HF Token 或切换浏览器语音模式。'
-              : `BlackBear 辨识异常：${msg.slice(0, 90)}`,
-          });
         }
+
+        if (isQuota || this.consecutiveFailures >= 2) {
+          if (isQuota) markBlackBearQuotaExhausted();
+          this.blackBearFallbackTriggered = true;
+          if (!this.webSpeechRunning && isWebSpeechSupported()) {
+            this._startWebSpeech();
+          }
+          this.onStatusChange?.({
+            level: 'warning',
+            message: isQuota
+              ? 'BlackBear 免费 GPU 额度已用完，已自动改用浏览器大马华语引擎继续听（约 1 小时后自动恢复）。刚才那句若没翻开，请再念一次。'
+              : 'BlackBear 连线不稳，已自动改用浏览器大马华语引擎继续听。',
+          });
+          return;
+        }
+
+        this.onStatusChange?.({
+          level: 'error',
+          message: `BlackBear 辨识异常：${msg.slice(0, 90)}`,
+        });
       } finally {
         this.pendingJobs = Math.max(0, this.pendingJobs - 1);
         if (this.pendingJobs === 0 && this.active && !this.blackBearFallbackTriggered) {

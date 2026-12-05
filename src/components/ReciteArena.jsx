@@ -13,7 +13,11 @@ import {
 } from 'lucide-react';
 import { RecitationTracker, extractHotwords } from '../lib/aligner';
 import { SessionAudioController } from '../lib/audioRecorder';
-import { AsrSessionOrchestrator } from '../lib/asrEngine';
+import {
+  AsrSessionOrchestrator,
+  verifyFullRecordingWithBlackBear,
+  isBlackBearQuotaCoolingDown,
+} from '../lib/asrEngine';
 
 function formatDuration(ms) {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -91,7 +95,38 @@ export default function ReciteArena({ article, settings, onCompleteAttempt, onOp
     await asrRef.current?.stopAndFlush();
 
     const durationMs = recorded?.durationMs || elapsedMs;
+
+    // 3. Hybrid: one-shot BlackBear second opinion on the whole recording (few GPU calls)
+    let verifyNote = '';
+    const orchestrator = asrRef.current;
+    if (
+      settings.asrMode === 'hybrid' &&
+      orchestrator?.webSpeechRunning &&
+      !orchestrator?.blackBearFallbackTriggered &&
+      !isBlackBearQuotaCoolingDown() &&
+      trackerRef.current.getSnapshot().errors > 0
+    ) {
+      try {
+        const pcm = audioCtrlRef.current?.getFullPcm16k();
+        const text = await verifyFullRecordingWithBlackBear(
+          pcm,
+          settings,
+          extractHotwords(article.content),
+          (i, n) =>
+            setAsrStatus({
+              level: 'processing',
+              message: `BlackBear 正在复核整段录音 (${i}/${n})…`,
+            })
+        );
+        const fixed = trackerRef.current.applyVerification(text);
+        verifyNote = fixed > 0 ? `BlackBear 复核纠正 ${fixed} 字` : 'BlackBear 复核完成';
+      } catch {
+        verifyNote = 'BlackBear 复核暂不可用（以浏览器判断为准）';
+      }
+    }
+
     const report = trackerRef.current.finalize(durationMs);
+    report.verifyNote = verifyNote;
 
     setPhase('idle');
     setVolume(0);
@@ -107,7 +142,7 @@ export default function ReciteArena({ article, settings, onCompleteAttempt, onOp
       audioBlob: recorded?.audioBlob || null,
       report,
     });
-  }, [phase, elapsedMs, article, settings.asrMode, onCompleteAttempt]);
+  }, [phase, elapsedMs, article, settings, onCompleteAttempt]);
 
   // Auto-finish when all characters have been recited!
   useEffect(() => {

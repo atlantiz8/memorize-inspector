@@ -117,6 +117,8 @@ export class SessionAudioController {
     this.startedAt = performance.now();
     this.active = true;
     this.recordedParts = [];
+    this.allPcmChunks = [];
+    this.allPcmLength = 0;
 
     const mimeType = pickSupportedMimeType();
     this.mediaRecorder = mimeType
@@ -155,6 +157,9 @@ export class SessionAudioController {
       }
 
       const pcm16k = downsampleTo16k(input, nativeRate);
+      // Keep the full 16kHz session for one-shot BlackBear verification after finishing
+      this.allPcmChunks.push(pcm16k);
+      this.allPcmLength += pcm16k.length;
       const frameMs = (pcm16k.length / TARGET_SAMPLE_RATE) * 1000;
       const nowElapsedMs = Math.round(performance.now() - this.startedAt);
 
@@ -215,6 +220,16 @@ export class SessionAudioController {
     this.sourceNode.connect(this.processorNode);
     this.processorNode.connect(this.silentGain);
     this.silentGain.connect(this.audioCtx.destination);
+  }
+
+  getFullPcm16k() {
+    const merged = new Float32Array(this.allPcmLength || 0);
+    let offset = 0;
+    for (const c of this.allPcmChunks || []) {
+      merged.set(c, offset);
+      offset += c.length;
+    }
+    return merged;
   }
 
   getElapsedMs() {

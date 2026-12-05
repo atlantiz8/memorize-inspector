@@ -73,6 +73,18 @@ describe('Malaysian Mandarin Phonetic Alignment Engine', () => {
     expect(report.flaggedSentences[0].hasHint).toBe(true);
   });
 
+  it('upgrades browser-missed characters using a BlackBear second-opinion transcript', () => {
+    const tracker = new RecitationTracker('床前明月光，疑是地上霜。');
+    tracker.commitTranscript('床前月光疑是地上霜', 0, 3000);
+    expect(tracker.getSnapshot().errors).toBe(1);
+
+    const fixed = tracker.applyVerification('床前明月光疑是地上霜');
+    expect(fixed).toBe(1);
+    const report = tracker.finalize(3000);
+    expect(report.errors).toBe(0);
+    expect(report.accuracyPct).toBe(100);
+  });
+
   it('ignores BlackBear-ASR no-speech marker cleanly', () => {
     const parsed = parseArticle('春眠不觉晓');
     expect(parsed.tokens.length).toBe(5);

@@ -614,6 +614,35 @@ export class RecitationTracker {
   }
 
   /**
+   * Second-opinion pass: align a full transcript from another engine (e.g. BlackBear-ASR)
+   * and upgrade any missed/wrong/pending characters it heard correctly. Never downgrades,
+   * never touches hinted characters. Returns number of characters upgraded.
+   */
+  applyVerification(transcript) {
+    if (!transcript || !transcript.trim()) return 0;
+    const verifier = new RecitationTracker(this.parsed.text, this.options);
+    verifier.commitTranscript(transcript, 0, 0);
+    let upgraded = 0;
+    verifier.states.forEach((vs, idx) => {
+      const st = this.states[idx];
+      if (
+        vs.status === 'correct' &&
+        (st.status === 'missed' || st.status === 'wrong' || st.status === 'pending')
+      ) {
+        this.states[idx] = {
+          ...st,
+          status: 'correct',
+          exact: vs.exact,
+          heardChar: vs.heardChar,
+          verified: true,
+        };
+        upgraded += 1;
+      }
+    });
+    return upgraded;
+  }
+
+  /**
    * Finalize attempt when kid clicks "Finish": marks any remaining unrecited
    * characters after cursor as 'missed' and produces full Parent Review report.
    */
