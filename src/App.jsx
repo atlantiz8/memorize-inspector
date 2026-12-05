@@ -155,11 +155,11 @@ export default function App() {
       {/* Top Bar */}
       <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-stone-200/80">
         <div className="max-w-5xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 shrink-0">
             <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-bold text-lg shadow-xs">
               背
             </div>
-            <div>
+            <div className="hidden sm:block">
               <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
                 背诵小督察
               </h1>
@@ -170,43 +170,43 @@ export default function App() {
           </div>
 
           {/* Navigation Pills */}
-          <nav className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
+          <nav className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl min-w-0">
             <button
               type="button"
               onClick={() => setActiveTab('recite')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap transition cursor-pointer ${
                 activeTab === 'recite'
                   ? 'bg-white text-emerald-700 shadow-xs'
                   : 'text-stone-600 hover:text-slate-900'
               }`}
             >
-              <Mic className="w-4 h-4" />
+              <Mic className="w-4 h-4 hidden sm:block" />
               <span>背诵</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('library')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap transition cursor-pointer ${
                 activeTab === 'library'
                   ? 'bg-white text-emerald-700 shadow-xs'
                   : 'text-stone-600 hover:text-slate-900'
               }`}
             >
-              <BookOpen className="w-4 h-4" />
+              <BookOpen className="w-4 h-4 hidden sm:block" />
               <span>课文 ({articles.length})</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('history')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap transition cursor-pointer ${
                 activeTab === 'history'
                   ? 'bg-white text-emerald-700 shadow-xs'
                   : 'text-stone-600 hover:text-slate-900'
               }`}
             >
-              <ClipboardCheck className="w-4 h-4" />
+              <ClipboardCheck className="w-4 h-4 hidden sm:block" />
               <span>家长检查</span>
               {attempts.length > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full text-[11px] bg-emerald-100 text-emerald-800">
@@ -217,7 +217,7 @@ export default function App() {
           </nav>
 
           {/* Right Streak & Settings */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <div
               className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold ${
                 todayDone
@@ -256,8 +256,8 @@ export default function App() {
           <div className="space-y-4">
             {/* Quick Article Switcher Pill Bar + 1-Tap Camera Button */}
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                <span className="text-xs font-medium text-stone-500 shrink-0">
+              <div className="flex items-center gap-2 overflow-x-auto pb-1 min-w-0">
+                <span className="hidden sm:inline text-xs font-medium text-stone-500 shrink-0">
                   当前篇目：
                 </span>
                 {articles.map((art) => (
