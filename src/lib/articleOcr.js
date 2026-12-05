@@ -69,8 +69,36 @@ export async function preprocessCameraImage(fileOrBlob, rotationDeg = 0, maxSide
 }
 
 /**
+ * Estimate visual character width (in Chinese `em` units) of an OCR text line.
+ * CJK & fullwidth punctuation count as 1.0 em; ASCII digits/letters count as 0.5 em.
+ */
+export function estimateLineEm(str = '') {
+  let em = 0;
+  for (const ch of str) {
+    if (/[\u0020-\u007e]/.test(ch)) {
+      em += 0.5;
+    } else {
+      em += 1.0;
+    }
+  }
+  return em;
+}
+
+function appendMissingPeriodIfNeeded(paragraphText, isProse) {
+  if (!isProse || !paragraphText) return paragraphText;
+  // Faint hollow Chinese periods '。' on gray paper are frequently dropped at paragraph ends
+  if (!/[，。！？!?；;：:…—”’）》】]$/.test(paragraphText) && CJK_RE.test(paragraphText.slice(-1))) {
+    return `${paragraphText}。`;
+  }
+  return paragraphText;
+}
+
+/**
  * Clean raw OCR rows across 1..3 pages into { suggestedTitle, content }.
- * Filters Malaysian Chinese textbook Pinyin ruby lines & page numbers when enabled.
+ * Reconstructs natural Chinese prose paragraphs (记叙文/课文) using:
+ *  1) Short paragraph-ending tail lines (compared against 85th-percentile full line width)
+ *  2) First-line 2-em indentation (`首行缩进两格`) after terminal punctuation
+ *  3) Preserves line-by-line structure for poetry / short verses
  */
 export function cleanOcrPagesToArticle(pagesRows = [], { filterPinyin = true } = {}) {
   const allCleanLines = [];
@@ -112,42 +140,79 @@ export function cleanOcrPagesToArticle(pagesRows = [], { filterPinyin = true } =
     allCleanLines.length >= 2 &&
     CJK_RE.test(first) &&
     first.length >= 2 &&
-    first.length <= 18 &&
+    first.length <= 20 &&
     !/[，。！？!?；;：:、]$/.test(first)
   ) {
     suggestedTitle = first;
     bodyLines = allCleanLines.slice(1);
   }
 
-  const mergedParagraphs = [];
-  let buffer = '';
+  if (bodyLines.length === 0) {
+    return { suggestedTitle: '', content: first };
+  }
+
+  const lineEms = bodyLines.map(estimateLineEm);
+  const sortedEms = [...lineEms].sort((a, b) => a - b);
+  const p85Em = sortedEms[Math.min(sortedEms.length - 1, Math.floor(sortedEms.length * 0.85))];
+  const medianEm = sortedEms[Math.floor(sortedEms.length * 0.5)];
+
+  // Short-line text (classical/modern poetry): keep every line break intact!
+  const isProse = p85Em >= 17 && medianEm >= 15;
+  if (!isProse) {
+    return {
+      suggestedTitle,
+      content: bodyLines.join('\n'),
+    };
+  }
+
+  const shortTailThreshold = p85Em * 0.84; // e.g., <= 21.4 em when full line is 25.5 em
+  const paragraphs = [];
+  let currentPara = '';
 
   for (let i = 0; i < bodyLines.length; i++) {
     const line = bodyLines[i];
-    if (!buffer) {
-      buffer = line;
+    const em = lineEms[i];
+    const isLastLine = i === bodyLines.length - 1;
+
+    currentPara += line;
+
+    if (isLastLine) {
+      paragraphs.push(appendMissingPeriodIfNeeded(currentPara, true));
+      currentPara = '';
       continue;
     }
 
-    const endsWithClausePunct = /[，。！？!?；;：:”’》…]$/.test(buffer);
-    const endsWithFullStop = /[。！？!?”’]$/.test(buffer);
+    // Condition 1: Current line is visibly shorter than full margin width -> end of paragraph!
+    if (em <= shortTailThreshold) {
+      paragraphs.push(appendMissingPeriodIfNeeded(currentPara, true));
+      currentPara = '';
+      continue;
+    }
 
-    if (!endsWithClausePunct && buffer.length >= 12) {
-      buffer += line;
-    } else if (!endsWithFullStop && buffer.length >= 16 && line.length >= 10) {
-      buffer += line;
-    } else {
-      mergedParagraphs.push(buffer);
-      buffer = line;
+    // Condition 2: Current full-width line ends with terminal punctuation (。！？”)
+    // AND next line is ~1.2..3.6 em narrower than full width (`首行缩进两格` indent)
+    const endsWithSentenceStop = /[。！？!?”’…]$/.test(line);
+    const nextEm = lineEms[i + 1];
+    const afterNextEm = i + 2 < bodyLines.length ? lineEms[i + 2] : p85Em;
+
+    const nextLooksIndented =
+      (nextEm <= p85Em - 0.9 || nextEm <= em - 0.9) &&
+      nextEm >= p85Em - 4.5 &&
+      afterNextEm >= nextEm + 0.8;
+
+    if (endsWithSentenceStop && nextLooksIndented) {
+      paragraphs.push(currentPara);
+      currentPara = '';
     }
   }
-  if (buffer) {
-    mergedParagraphs.push(buffer);
+
+  if (currentPara) {
+    paragraphs.push(appendMissingPeriodIfNeeded(currentPara, true));
   }
 
   return {
     suggestedTitle,
-    content: mergedParagraphs.join('\n'),
+    content: paragraphs.join('\n\n'),
   };
 }
 

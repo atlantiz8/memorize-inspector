@@ -6,3 +6,6 @@ dist
 .env.*
 server/__pycache__
 server/.venv
+sample*.jpg
+sample*.jpeg
+sample*.png

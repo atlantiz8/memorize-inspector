@@ -198,7 +198,30 @@ export function parseArticle(text = '', options = DEFAULT_MATCH_OPTIONS) {
   }
   flushSentence();
 
-  return { text: cleanText, tokens, layoutNodes, sentences };
+  // Group layoutNodes into visual paragraphs (split on one or more newlines)
+  const paragraphs = [];
+  let currentNodes = [];
+  for (const node of layoutNodes) {
+    if (node.type === 'newline') {
+      if (currentNodes.length > 0) {
+        paragraphs.push({
+          paragraphIdx: paragraphs.length,
+          nodes: currentNodes,
+        });
+        currentNodes = [];
+      }
+    } else {
+      currentNodes.push(node);
+    }
+  }
+  if (currentNodes.length > 0) {
+    paragraphs.push({
+      paragraphIdx: paragraphs.length,
+      nodes: currentNodes,
+    });
+  }
+
+  return { text: cleanText, tokens, layoutNodes, sentences, paragraphs };
 }
 
 /**

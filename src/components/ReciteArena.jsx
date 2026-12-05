@@ -332,119 +332,146 @@ export default function ReciteArena({ article, settings, onCompleteAttempt, onOp
           </div>
         )}
 
-        {/* Main Article Character Grid */}
-        <div className="rounded-2xl bg-amber-50/35 border border-amber-200/60 p-4 sm:p-7 min-h-[240px]">
-          <div className="leading-loose flex flex-wrap items-end gap-y-3 gap-x-1 font-serif-sc">
-            {parsed?.layoutNodes.map((node, idx) => {
-              if (node.type === 'newline') {
-                return <div key={`nl-${idx}`} className="w-full h-3" />;
-              }
-              if (node.type === 'punct') {
-                return (
-                  <span
-                    key={`p-${idx}`}
-                    className="inline-flex items-center justify-center text-lg sm:text-2xl text-stone-400 px-0.5 select-none"
-                  >
-                    {node.char}
-                  </span>
-                );
-              }
+        {/* Main Article Character Grid (Grouped by Paragraph) */}
+        <div className="rounded-2xl bg-amber-50/35 border border-amber-200/60 p-4 sm:p-7 min-h-[240px] space-y-5">
+          {(() => {
+            const paragraphs = parsed?.paragraphs || [];
+            const isMultiProse =
+              paragraphs.length >= 2 &&
+              paragraphs.some((p) => p.nodes.filter((n) => n.type === 'token').length >= 22);
 
-              const tIdx = node.tokenIndex;
-              const tok = parsed.tokens[tIdx];
-              const st = states[tIdx] || { status: 'pending' };
-              const isCurrentCursor = phase === 'reciting' && tIdx === cursor;
-              const isPreview = phase === 'reciting' && st.status === 'pending' && previewIndices.has(tIdx);
+            return paragraphs.map((para) => (
+              <div
+                key={`para-${para.paragraphIdx}`}
+                className={`${
+                  isMultiProse
+                    ? 'pb-4 border-b border-amber-200/50 last:border-b-0 last:pb-0'
+                    : ''
+                }`}
+              >
+                {isMultiProse && (
+                  <div className="mb-2">
+                    <span className="text-[11px] font-sans font-semibold px-2 py-0.5 rounded-md bg-amber-100/90 text-amber-800">
+                      第 {para.paragraphIdx + 1} 段
+                    </span>
+                  </div>
+                )}
 
-              // Idle mode before starting recitation
-              if (phase === 'idle') {
-                return (
-                  <span
-                    key={`tok-${tIdx}`}
-                    className={`inline-flex flex-col items-center justify-center min-w-[2.1rem] sm:min-w-[2.45rem] h-9 sm:h-11 px-1 rounded-lg border text-lg sm:text-2xl font-medium transition select-none ${
-                      studyVisible
-                        ? 'bg-white border-stone-200/80 text-slate-800'
-                        : 'bg-stone-200/60 border-stone-300/70 text-transparent'
-                    }`}
-                  >
-                    {studyVisible ? node.char : '□'}
-                  </span>
-                );
-              }
+                <div className="leading-loose flex flex-wrap items-end gap-y-2.5 gap-x-1 font-serif-sc">
+                  {isMultiProse && (
+                    <span
+                      className="inline-block w-8 sm:w-10 shrink-0 select-none"
+                      aria-hidden="true"
+                    />
+                  )}
 
-              // Active reciting mode: reveal word-by-word!
-              if (st.status === 'correct') {
-                return (
-                  <span
-                    key={`tok-${tIdx}`}
-                    className="relative inline-flex flex-col items-center justify-center min-w-[2.1rem] sm:min-w-[2.45rem] h-9 sm:h-11 px-1 rounded-lg border bg-emerald-50 border-emerald-300 text-slate-900 text-lg sm:text-2xl font-semibold transition-all duration-200"
-                    title={st.selfCorrected ? '已自我纠正' : '背诵正确'}
-                  >
-                    {node.char}
-                    {st.selfCorrected && (
-                      <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-sky-500" />
-                    )}
-                  </span>
-                );
-              }
+                  {para.nodes.map((node, idx) => {
+                    if (node.type === 'punct') {
+                      return (
+                        <span
+                          key={`p-${para.paragraphIdx}-${idx}`}
+                          className="inline-flex items-center justify-center text-lg sm:text-2xl text-stone-400 px-0.5 select-none"
+                        >
+                          {node.char}
+                        </span>
+                      );
+                    }
 
-              if (st.status === 'hinted') {
-                return (
-                  <span
-                    key={`tok-${tIdx}`}
-                    className="relative inline-flex flex-col items-center justify-center min-w-[2.1rem] sm:min-w-[2.45rem] min-h-9 sm:min-h-11 px-1 py-0.5 rounded-lg border bg-amber-100 border-amber-400 text-amber-950 font-semibold transition-all duration-200"
-                    title="使用了提示"
-                  >
-                    {settings.showPinyinOnHint && (
-                      <span className="text-[10px] leading-none font-sans text-amber-700 mb-0.5">
-                        {tok.pinyin}
+                    const tIdx = node.tokenIndex;
+                    const tok = parsed.tokens[tIdx];
+                    const st = states[tIdx] || { status: 'pending' };
+                    const isCurrentCursor = phase === 'reciting' && tIdx === cursor;
+                    const isPreview =
+                      phase === 'reciting' && st.status === 'pending' && previewIndices.has(tIdx);
+
+                    if (phase === 'idle') {
+                      return (
+                        <span
+                          key={`tok-${tIdx}`}
+                          className={`inline-flex flex-col items-center justify-center min-w-[2.1rem] sm:min-w-[2.45rem] h-9 sm:h-11 px-1 rounded-lg border text-lg sm:text-2xl font-medium transition select-none ${
+                            studyVisible
+                              ? 'bg-white border-stone-200/80 text-slate-800'
+                              : 'bg-stone-200/60 border-stone-300/70 text-transparent'
+                          }`}
+                        >
+                          {studyVisible ? node.char : '□'}
+                        </span>
+                      );
+                    }
+
+                    if (st.status === 'correct') {
+                      return (
+                        <span
+                          key={`tok-${tIdx}`}
+                          className="relative inline-flex flex-col items-center justify-center min-w-[2.1rem] sm:min-w-[2.45rem] h-9 sm:h-11 px-1 rounded-lg border bg-emerald-50 border-emerald-300 text-slate-900 text-lg sm:text-2xl font-semibold transition-all duration-200"
+                          title={st.selfCorrected ? '已自我纠正' : '背诵正确'}
+                        >
+                          {node.char}
+                          {st.selfCorrected && (
+                            <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-sky-500" />
+                          )}
+                        </span>
+                      );
+                    }
+
+                    if (st.status === 'hinted') {
+                      return (
+                        <span
+                          key={`tok-${tIdx}`}
+                          className="relative inline-flex flex-col items-center justify-center min-w-[2.1rem] sm:min-w-[2.45rem] min-h-9 sm:min-h-11 px-1 py-0.5 rounded-lg border bg-amber-100 border-amber-400 text-amber-950 font-semibold transition-all duration-200"
+                          title="使用了提示"
+                        >
+                          {settings.showPinyinOnHint && (
+                            <span className="text-[10px] leading-none font-sans text-amber-700 mb-0.5">
+                              {tok.pinyin}
+                            </span>
+                          )}
+                          <span className="text-lg sm:text-2xl leading-none">{node.char}</span>
+                        </span>
+                      );
+                    }
+
+                    if (st.status === 'missed' || st.status === 'wrong') {
+                      return (
+                        <span
+                          key={`tok-${tIdx}`}
+                          className="inline-flex items-center justify-center min-w-[2.1rem] sm:min-w-[2.45rem] h-9 sm:h-11 px-1 rounded-lg border border-dashed border-rose-300 bg-rose-50/80 text-rose-400 text-sm font-sans select-none"
+                          title="此处可能漏字或读错（重读这一句可自动修正！）"
+                        >
+                          ?
+                        </span>
+                      );
+                    }
+
+                    if (isPreview) {
+                      return (
+                        <span
+                          key={`tok-${tIdx}`}
+                          className="inline-flex items-center justify-center min-w-[2.1rem] sm:min-w-[2.45rem] h-9 sm:h-11 px-1 rounded-lg border bg-teal-50/90 border-teal-300 text-teal-800 text-lg sm:text-2xl font-medium transition-all duration-150"
+                        >
+                          {node.char}
+                        </span>
+                      );
+                    }
+
+                    return (
+                      <span
+                        key={`tok-${tIdx}`}
+                        ref={isCurrentCursor ? activeCursorElRef : null}
+                        className={`inline-flex items-center justify-center min-w-[2.1rem] sm:min-w-[2.45rem] h-9 sm:h-11 px-1 rounded-lg border select-none transition-all ${
+                          isCurrentCursor
+                            ? 'cursor-tile-active bg-emerald-50 border-emerald-500 ring-2 ring-emerald-300/60 text-emerald-500 text-xs font-sans font-bold'
+                            : 'bg-stone-100/90 border-stone-200/90 text-stone-300 text-xs font-sans'
+                        }`}
+                      >
+                        {isCurrentCursor ? '●' : ''}
                       </span>
-                    )}
-                    <span className="text-lg sm:text-2xl leading-none">{node.char}</span>
-                  </span>
-                );
-              }
-
-              if (st.status === 'missed' || st.status === 'wrong') {
-                // Keep missed word masked during recitation so kid can backtrack & self-correct without free giveaway!
-                return (
-                  <span
-                    key={`tok-${tIdx}`}
-                    className="inline-flex items-center justify-center min-w-[2.1rem] sm:min-w-[2.45rem] h-9 sm:h-11 px-1 rounded-lg border border-dashed border-rose-300 bg-rose-50/80 text-rose-400 text-sm font-sans select-none"
-                    title="此处可能漏字或读错（重读这一句可自动修正！）"
-                  >
-                    ?
-                  </span>
-                );
-              }
-
-              if (isPreview) {
-                return (
-                  <span
-                    key={`tok-${tIdx}`}
-                    className="inline-flex items-center justify-center min-w-[2.1rem] sm:min-w-[2.45rem] h-9 sm:h-11 px-1 rounded-lg border bg-teal-50/90 border-teal-300 text-teal-800 text-lg sm:text-2xl font-medium transition-all duration-150"
-                  >
-                    {node.char}
-                  </span>
-                );
-              }
-
-              // Unrevealed pending character
-              return (
-                <span
-                  key={`tok-${tIdx}`}
-                  ref={isCurrentCursor ? activeCursorElRef : null}
-                  className={`inline-flex items-center justify-center min-w-[2.1rem] sm:min-w-[2.45rem] h-9 sm:h-11 px-1 rounded-lg border select-none transition-all ${
-                    isCurrentCursor
-                      ? 'cursor-tile-active bg-emerald-50 border-emerald-500 ring-2 ring-emerald-300/60 text-emerald-500 text-xs font-sans font-bold'
-                      : 'bg-stone-100/90 border-stone-200/90 text-stone-300 text-xs font-sans'
-                  }`}
-                >
-                  {isCurrentCursor ? '●' : ''}
-                </span>
-              );
-            })}
-          </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ));
+          })()}
         </div>
 
         {/* Helpful Kid Footer Legend */}
