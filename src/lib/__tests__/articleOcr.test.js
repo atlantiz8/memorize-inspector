@@ -4,9 +4,6 @@ import { resolveGradioBaseUrl } from '../gradioRest';
 
 describe('Camera Photo-to-Article OCR Cleaner', () => {
   it('resolves Hugging Face Space IDs directly to .hf.space URLs without extra API calls', () => {
-    expect(resolveGradioBaseUrl('voidful/blackbear-asr-demo')).toBe(
-      'https://voidful-blackbear-asr-demo.hf.space'
-    );
     expect(resolveGradioBaseUrl('RapidAI/RapidOCRv3')).toBe(
       'https://rapidai-rapidocrv3.hf.space'
     );

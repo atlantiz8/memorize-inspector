@@ -11,13 +11,13 @@ import {
   Sparkles,
   AlertTriangle,
 } from 'lucide-react';
-import { RecitationTracker, extractHotwords } from '../lib/aligner';
+import { RecitationTracker } from '../lib/aligner';
 import { SessionAudioController } from '../lib/audioRecorder';
-import {
-  AsrSessionOrchestrator,
-  verifyFullRecordingWithBlackBear,
-  isBlackBearQuotaCoolingDown,
-} from '../lib/asrEngine';
+import { WebSpeechSession } from '../lib/asrEngine';
+
+// Speech the mic meter hears with no recognition result means the recorder is starving SpeechRecognition
+const MIC_CONFLICT_SPEECH_MS = 4000;
+const SPEECH_VOLUME = 0.07;
 
 function formatDuration(ms) {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -75,7 +75,7 @@ export default function ReciteArena({ article, settings, onCompleteAttempt, onOp
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
       audioCtrlRef.current?.stop();
-      asrRef.current?.stopAndFlush();
+      asrRef.current?.stop();
     };
   }, []);
 
@@ -87,46 +87,10 @@ export default function ReciteArena({ article, settings, onCompleteAttempt, onOp
       timerRef.current = null;
     }
 
-    setAsrStatus({ level: 'processing', message: '正在等待最后一句语音核对完成…' });
-
-    // 1. Stop mic & flush trailing VAD WAV chunk into ASR queue
+    asrRef.current?.stop();
     const recorded = await audioCtrlRef.current?.stop();
-    // 2. Wait for any in-flight BlackBear-ASR requests to settle
-    await asrRef.current?.stopAndFlush();
-
     const durationMs = recorded?.durationMs || elapsedMs;
-
-    // 3. Hybrid: one-shot BlackBear second opinion on the whole recording (few GPU calls)
-    let verifyNote = '';
-    const orchestrator = asrRef.current;
-    if (
-      settings.asrMode === 'hybrid' &&
-      orchestrator?.webSpeechRunning &&
-      !orchestrator?.blackBearFallbackTriggered &&
-      !isBlackBearQuotaCoolingDown() &&
-      trackerRef.current.getSnapshot().errors > 0
-    ) {
-      try {
-        const pcm = audioCtrlRef.current?.getFullPcm16k();
-        const text = await verifyFullRecordingWithBlackBear(
-          pcm,
-          settings,
-          extractHotwords(article.content),
-          (i, n) =>
-            setAsrStatus({
-              level: 'processing',
-              message: `BlackBear 正在复核整段录音 (${i}/${n})…`,
-            })
-        );
-        const fixed = trackerRef.current.applyVerification(text);
-        verifyNote = fixed > 0 ? `BlackBear 复核纠正 ${fixed} 字` : 'BlackBear 复核完成';
-      } catch {
-        verifyNote = 'BlackBear 复核暂不可用（以浏览器判断为准）';
-      }
-    }
-
     const report = trackerRef.current.finalize(durationMs);
-    report.verifyNote = verifyNote;
 
     setPhase('idle');
     setVolume(0);
@@ -138,11 +102,10 @@ export default function ReciteArena({ article, settings, onCompleteAttempt, onOp
       articleTitle: article.title,
       articleContent: article.content,
       createdAt: new Date().toISOString(),
-      asrMode: settings.asrMode,
       audioBlob: recorded?.audioBlob || null,
       report,
     });
-  }, [phase, elapsedMs, article, settings, onCompleteAttempt]);
+  }, [phase, elapsedMs, article, onCompleteAttempt]);
 
   // Auto-finish when all characters have been recited!
   useEffect(() => {
@@ -163,31 +126,44 @@ export default function ReciteArena({ article, settings, onCompleteAttempt, onOp
     setLastHeard(null);
     setElapsedMs(0);
 
-    const hotwords = extractHotwords(article.content);
-
     let audioCtrl;
-    const asr = new AsrSessionOrchestrator({
-      settings,
-      hotwords,
+    let asr;
+    let speechHeardMs = 0;
+    let lastVolumeAt = 0;
+    const handOverMic = () => {
+      if (!audioCtrl || audioCtrl.micReleased) return;
+      audioCtrl.releaseMic();
+      asr.restart();
+      setAsrStatus({
+        level: 'warning',
+        message: '本机不能同时录音与语音识别，已改为只做语音识别（本次之后的部分无录音回放）。',
+      });
+    };
+
+    asr = new WebSpeechSession({
       getElapsedMs: () => audioCtrl?.getElapsedMs() || 0,
       onCommit: (text, startMs, endMs) => {
-        const nextSnap = tracker.commitTranscript(text, startMs, endMs);
-        setSnapshot(nextSnap);
+        setSnapshot(tracker.commitTranscript(text, startMs, endMs));
       },
       onPartial: (partialText) => {
-        if (!partialText) {
-          setPreviewIndices(new Set());
-          return;
-        }
-        setPreviewIndices(tracker.computePreview(partialText));
+        setPreviewIndices(partialText ? tracker.computePreview(partialText) : new Set());
       },
       onStatusChange: (st) => setAsrStatus(st),
       onTranscriptLog: (entry) => setLastHeard(entry),
+      onMicConflict: handOverMic,
     });
 
     audioCtrl = new SessionAudioController({
-      onVolume: (v) => setVolume(v),
-      onVadChunk: (chunk) => asr.handleVadChunk(chunk),
+      onVolume: (v) => {
+        setVolume(v);
+        const now = performance.now();
+        const dt = lastVolumeAt ? now - lastVolumeAt : 0;
+        lastVolumeAt = now;
+        if (v >= SPEECH_VOLUME && asr.resultCount === 0) {
+          speechHeardMs += dt;
+          if (speechHeardMs >= MIC_CONFLICT_SPEECH_MS) handOverMic();
+        }
+      },
     });
 
     try {
@@ -232,12 +208,7 @@ export default function ReciteArena({ article, settings, onCompleteAttempt, onOp
   const states = snapshot?.states || [];
   const cursor = snapshot?.cursor || 0;
 
-  const engineBadgeLabel = {
-    hybrid: '🐻 BlackBear + 大马华语即时',
-    'blackbear-hf': '🐻 BlackBear-ASR (HF)',
-    'blackbear-self': '🖥️ BlackBear-ASR (自建)',
-    webspeech: '⚡ 浏览器大马华语',
-  }[settings.asrMode] || '🐻 BlackBear-ASR';
+  const engineBadgeLabel = '⚡ 浏览器语音识别';
 
   return (
     <div className="space-y-4">

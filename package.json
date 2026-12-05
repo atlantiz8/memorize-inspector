@@ -2,7 +2,7 @@
   "name": "memorize-inspector",
   "private": true,
   "version": "1.0.0",
-  "description": "Chinese Daily Article Memorization Inspector powered by BlackBear-ASR & Malaysian Mandarin Fuzzy Pinyin Alignment",
+  "description": "Chinese Daily Article Memorization Inspector with browser speech recognition and Malaysian Mandarin fuzzy pinyin alignment",
   "type": "module",
   "scripts": {
     "dev": "vite",

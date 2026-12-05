@@ -68,7 +68,7 @@ export function normalizeMalaysianSyllable(rawSyllable, options = DEFAULT_MATCH_
 
 /**
  * Extract all plausible normalized readings for a character (handles Simplified,
- * Traditional from BlackBear-ASR, polyphones 多音字, and Arabic digits 0-9).
+ * Traditional, polyphones 多音字, and Arabic digits 0-9).
  */
 export function getCharReadings(char, options = DEFAULT_MATCH_OPTIONS) {
   if (!char) return [];
@@ -225,8 +225,8 @@ export function parseArticle(text = '', options = DEFAULT_MATCH_OPTIONS) {
 }
 
 /**
- * Tokenize raw ASR transcript output into spoken tokens (strips BlackBear's
- * '（沒有語音）' marker, punctuation, and pure filler sounds if isolated).
+ * Tokenize raw ASR transcript output into spoken tokens (strips the
+ * '（沒有語音）' no-speech marker, punctuation, and pure filler sounds if isolated).
  */
 export function tokenizeTranscript(transcript = '', options = DEFAULT_MATCH_OPTIONS) {
   if (!transcript) return [];
@@ -262,27 +262,6 @@ export function tokenizeTranscript(transcript = '', options = DEFAULT_MATCH_OPTI
     }
   }
   return result;
-}
-
-/**
- * Extract a shuffled list of hotwords/clauses from the article to help BlackBear-ASR
- * recognize uncommon literary words without leaking sentence order.
- */
-export function extractHotwords(text = '', maxItems = 24) {
-  const clauses = text
-    .split(/[，。！？、；：“”‘’（）《》\s\n]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 2 && s.length <= 6);
-
-  const unique = [...new Set(clauses)];
-  // Deterministic hash sort so order does not match the original text sequence
-  unique.sort((a, b) => {
-    const ha = [...a].reduce((acc, c) => (acc * 31 + c.charCodeAt(0)) % 9973, 7);
-    const hb = [...b].reduce((acc, c) => (acc * 31 + c.charCodeAt(0)) % 9973, 7);
-    return ha - hb;
-  });
-
-  return unique.slice(0, maxItems);
 }
 
 /**
@@ -611,35 +590,6 @@ export class RecitationTracker {
     });
 
     return this.getSnapshot();
-  }
-
-  /**
-   * Second-opinion pass: align a full transcript from another engine (e.g. BlackBear-ASR)
-   * and upgrade any missed/wrong/pending characters it heard correctly. Never downgrades,
-   * never touches hinted characters. Returns number of characters upgraded.
-   */
-  applyVerification(transcript) {
-    if (!transcript || !transcript.trim()) return 0;
-    const verifier = new RecitationTracker(this.parsed.text, this.options);
-    verifier.commitTranscript(transcript, 0, 0);
-    let upgraded = 0;
-    verifier.states.forEach((vs, idx) => {
-      const st = this.states[idx];
-      if (
-        vs.status === 'correct' &&
-        (st.status === 'missed' || st.status === 'wrong' || st.status === 'pending')
-      ) {
-        this.states[idx] = {
-          ...st,
-          status: 'correct',
-          exact: vs.exact,
-          heardChar: vs.heardChar,
-          verified: true,
-        };
-        upgraded += 1;
-      }
-    });
-    return upgraded;
   }
 
   /**

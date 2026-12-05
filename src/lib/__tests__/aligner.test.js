@@ -27,7 +27,7 @@ describe('Malaysian Mandarin Phonetic Alignment Engine', () => {
     expect(snap.accuracyPct).toBe(100);
   });
 
-  it('matches Traditional Chinese output from BlackBear-ASR against Simplified Chinese articles', () => {
+  it('matches Traditional Chinese ASR output against Simplified Chinese articles', () => {
     const tracker = new RecitationTracker('慈母手中线，游子身上衣。\n谁言寸草心，报得三春晖。');
     tracker.commitTranscript('慈母手中線，遊子身上衣', 0, 3000);
     // Also includes Malaysian -in/-ing merger ('星' for '心') and Arabic digit '3' for '三'
@@ -73,19 +73,7 @@ describe('Malaysian Mandarin Phonetic Alignment Engine', () => {
     expect(report.flaggedSentences[0].hasHint).toBe(true);
   });
 
-  it('upgrades browser-missed characters using a BlackBear second-opinion transcript', () => {
-    const tracker = new RecitationTracker('床前明月光，疑是地上霜。');
-    tracker.commitTranscript('床前月光疑是地上霜', 0, 3000);
-    expect(tracker.getSnapshot().errors).toBe(1);
-
-    const fixed = tracker.applyVerification('床前明月光疑是地上霜');
-    expect(fixed).toBe(1);
-    const report = tracker.finalize(3000);
-    expect(report.errors).toBe(0);
-    expect(report.accuracyPct).toBe(100);
-  });
-
-  it('ignores BlackBear-ASR no-speech marker cleanly', () => {
+  it('ignores the no-speech marker cleanly', () => {
     const parsed = parseArticle('春眠不觉晓');
     expect(parsed.tokens.length).toBe(5);
     const tracker = new RecitationTracker('春眠不觉晓');
