@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS = {
   asrMode: 'hybrid', // 'hybrid' | 'blackbear-hf' | 'blackbear-self' | 'webspeech'
   hfSpaceId: 'voidful/blackbear-asr-demo',
   hfToken: '',
+  geminiApiKey: '',
   selfHostedUrl: 'http://localhost:8000',
   webSpeechLang: 'cmn-Hans-MY', // Malaysian Mandarin default
   useHotwords: true,

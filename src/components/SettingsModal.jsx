@@ -239,27 +239,44 @@ export default function SettingsModal({ settings, onSave, onClose }) {
             </div>
           </div>
 
-          {/* Hint Options */}
-          <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-stone-100">
-            <div>
-              <label className="font-semibold text-slate-800 block">
-                每次点击「提示」翻开字数
-              </label>
-              <span className="text-xs text-stone-500">
-                提示过的字在家长报告中会标黄记录
-              </span>
+          {/* Hint & Camera OCR Options */}
+          <div className="space-y-4 pt-2 border-t border-stone-100">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <label className="font-semibold text-slate-800 block">
+                  每次点击「提示」翻开字数
+                </label>
+                <span className="text-xs text-stone-500">
+                  提示过的字在家长报告中会标黄记录
+                </span>
+              </div>
+              <select
+                value={draft.peekCharCount}
+                onChange={(e) =>
+                  setDraft({ ...draft, peekCharCount: Number(e.target.value) })
+                }
+                className="px-3 py-2 rounded-xl border border-stone-300 bg-white font-medium"
+              >
+                <option value={1}>每次 1 个字</option>
+                <option value={3}>每次 3 个字（推荐）</option>
+                <option value={5}>每次 5 个字</option>
+              </select>
             </div>
-            <select
-              value={draft.peekCharCount}
-              onChange={(e) =>
-                setDraft({ ...draft, peekCharCount: Number(e.target.value) })
-              }
-              className="px-3 py-2 rounded-xl border border-stone-300 bg-white font-medium"
-            >
-              <option value={1}>每次 1 个字</option>
-              <option value={3}>每次 3 个字（推荐）</option>
-              <option value={5}>每次 5 个字</option>
-            </select>
+
+            <div className="rounded-2xl bg-stone-50 border border-stone-200 p-3.5 space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">
+                📷 拍照识字增强：Gemini API Key（可选，留空默认使用免费 PP-OCRv6）
+              </label>
+              <input
+                type="password"
+                placeholder="AIza... (可留空；填入免费 Google AI Studio Key 可增强弯曲书页/手写识别)"
+                value={draft.geminiApiKey || ''}
+                onChange={(e) =>
+                  setDraft({ ...draft, geminiApiKey: e.target.value })
+                }
+                className="w-full px-3 py-1.5 rounded-lg border border-stone-300 bg-white text-xs"
+              />
+            </div>
           </div>
         </div>
 

@@ -8,6 +8,7 @@ import {
   Headphones,
   Flame,
   CheckCircle2,
+  Camera,
 } from 'lucide-react';
 import ReciteArena from './components/ReciteArena';
 import ArticleLibrary from './components/ArticleLibrary';
@@ -52,6 +53,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('recite'); // 'recite' | 'library' | 'history'
   const [reviewAttempt, setReviewAttempt] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [autoOpenCamera, setAutoOpenCamera] = useState(false);
 
   // Load saved IndexedDB attempts
   useEffect(() => {
@@ -252,8 +254,8 @@ export default function App() {
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-6">
         {activeTab === 'recite' && currentArticle && (
           <div className="space-y-4">
-            {/* Quick Article Switcher Pill Bar */}
-            {articles.length > 1 && (
+            {/* Quick Article Switcher Pill Bar + 1-Tap Camera Button */}
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 overflow-x-auto pb-1">
                 <span className="text-xs font-medium text-stone-500 shrink-0">
                   当前篇目：
@@ -273,7 +275,18 @@ export default function App() {
                   </button>
                 ))}
               </div>
-            )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoOpenCamera(true);
+                  setActiveTab('library');
+                }}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5" /> 拍课本导入
+              </button>
+            </div>
 
             <ReciteArena
               article={currentArticle}
@@ -289,6 +302,9 @@ export default function App() {
             articles={articles}
             selectedId={currentArticle?.id}
             attempts={attempts}
+            settings={settings}
+            autoOpenCamera={autoOpenCamera}
+            onClearAutoOpenCamera={() => setAutoOpenCamera(false)}
             onSelectArticle={(id) => {
               setSelectedArticleId(id);
               setActiveTab('recite');
