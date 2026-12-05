@@ -1,4 +1,4 @@
-import { Client, handle_file } from '@gradio/client';
+import { gradioUploadBlob, gradioCallEndpoint } from './gradioRest';
 
 const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 const PINYIN_TONE_RE = /[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü]/i;
@@ -7,21 +7,14 @@ const PAGE_NUMBER_RE = /^(?:[-—–_\s]*\d{1,4}[-—–_\s]*|第\s*\d+\s*[页�
 
 export const MAX_ARTICLE_IMAGES = 3;
 
-let cachedRapidOcrClient = null;
-
-async function getRapidOcrClient() {
-  if (!cachedRapidOcrClient) {
-    cachedRapidOcrClient = await Client.connect('RapidAI/RapidOCRv3');
-  }
-  return cachedRapidOcrClient;
-}
+const RAPID_OCR_SPACE = 'https://rapidai-rapidocrv3.hf.space';
 
 /**
  * Load an image File/Blob, apply optional rotation (0/90/180/270), resize max
- * side to <= 1800px so 12MP tablet camera photos upload fast while staying crisp,
+ * side to <= 1600px so 12MP tablet camera photos upload fast while staying crisp,
  * and return { blob, previewUrl, width, height }.
  */
-export async function preprocessCameraImage(fileOrBlob, rotationDeg = 0, maxSide = 1800) {
+export async function preprocessCameraImage(fileOrBlob, rotationDeg = 0, maxSide = 1600) {
   const bitmapUrl = URL.createObjectURL(fileOrBlob);
   try {
     const img = await new Promise((resolve, reject) => {
@@ -59,7 +52,7 @@ export async function preprocessCameraImage(fileOrBlob, rotationDeg = 0, maxSide
       canvas.toBlob(
         (b) => (b ? resolve(b) : reject(new Error('图片压缩失败'))),
         'image/jpeg',
-        0.88
+        0.86
       );
     });
 
@@ -87,18 +80,20 @@ export function cleanOcrPagesToArticle(pagesRows = [], { filterPinyin = true } =
       const text = (typeof item === 'string' ? item : item?.text || '').trim();
       const score = typeof item === 'object' && item?.score != null ? Number(item.score) : 1;
 
-      if (!text || score < 0.52) continue;
+      if (!text || score < 0.5) continue;
       if (PAGE_NUMBER_RE.test(text)) continue;
 
       if (filterPinyin && !CJK_RE.test(text)) {
-        // Line has zero Chinese characters: skip if it's Pinyin ruby text or stray symbols
         if (PINYIN_TONE_RE.test(text) || PURE_LATIN_PINYIN_LINE_RE.test(text)) {
           continue;
         }
       }
 
-      // Normalize stray spaces between adjacent Chinese characters introduced by OCR boxes
-      const normalized = text.replace(/([\u3400-\u9fff])\s+([\u3400-\u9fff])/g, '$1$2');
+      // Remove spaces injected between adjacent CJK chars
+      let normalized = text;
+      while (/([\u3400-\u9fff])\s+([\u3400-\u9fff])/.test(normalized)) {
+        normalized = normalized.replace(/([\u3400-\u9fff])\s+([\u3400-\u9fff])/g, '$1$2');
+      }
       if (normalized) {
         allCleanLines.push(normalized);
       }
@@ -112,7 +107,6 @@ export function cleanOcrPagesToArticle(pagesRows = [], { filterPinyin = true } =
   let suggestedTitle = '';
   let bodyLines = allCleanLines;
 
-  // Heuristic: if first line is short (2..18 chars) and doesn't end with sentence punctuation, treat as title
   const first = allCleanLines[0];
   if (
     allCleanLines.length >= 2 &&
@@ -125,7 +119,6 @@ export function cleanOcrPagesToArticle(pagesRows = [], { filterPinyin = true } =
     bodyLines = allCleanLines.slice(1);
   }
 
-  // Merge hard-wrapped textbook prose lines while preserving poem lines and paragraphs
   const mergedParagraphs = [];
   let buffer = '';
 
@@ -140,10 +133,8 @@ export function cleanOcrPagesToArticle(pagesRows = [], { filterPinyin = true } =
     const endsWithFullStop = /[。！？!?”’]$/.test(buffer);
 
     if (!endsWithClausePunct && buffer.length >= 12) {
-      // Likely wrapped mid-sentence at textbook margin
       buffer += line;
     } else if (!endsWithFullStop && buffer.length >= 16 && line.length >= 10) {
-      // Wrapped prose clause ending in comma
       buffer += line;
     } else {
       mergedParagraphs.push(buffer);
@@ -161,12 +152,17 @@ export function cleanOcrPagesToArticle(pagesRows = [], { filterPinyin = true } =
 }
 
 /**
- * Run PP-OCRv6 via RapidAI/RapidOCRv3 on a single preprocessed JPEG Blob.
+ * Primary Cloud OCR: Stateless zero-cookie PP-OCRv6 call to RapidAI/RapidOCRv3.
  */
-async function ocrSingleImageWithRapidOcr(imageBlob) {
-  const client = await getRapidOcrClient();
-  const out = await client.predict('/get_ocr_result', [
-    handle_file(imageBlob),
+async function ocrSingleImageWithRapidOcr(imageBlob, pageNum = 1) {
+  const fileData = await gradioUploadBlob(
+    RAPID_OCR_SPACE,
+    imageBlob,
+    `page-${pageNum}.jpg`
+  );
+
+  const output = await gradioCallEndpoint(RAPID_OCR_SPACE, 'get_ocr_result', [
+    fileData,
     0.5,
     0.5,
     1.6,
@@ -190,12 +186,56 @@ async function ocrSingleImageWithRapidOcr(imageBlob) {
     ['use_det', 'use_cls', 'use_rec'],
   ]);
 
-  const tableRows = out?.data?.[1]?.data || [];
+  const tableRows = output?.[1]?.data || [];
   return tableRows.map((row) => ({
     index: row[0],
     text: String(row[1] ?? ''),
     score: Number(row[2] ?? 1),
   }));
+}
+
+/**
+ * Automatic On-Device Browser WASM Fallback (Tesseract.js chi_sim)
+ * Runs 100% locally inside the tablet browser if *.hf.space is blocked by ISP/firewall/Safari!
+ */
+let tesseractWorkerPromise = null;
+
+async function getLocalTesseractWorker(onProgress) {
+  if (!tesseractWorkerPromise) {
+    tesseractWorkerPromise = (async () => {
+      const tesseractCdnUrl = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/+esm';
+      const mod = await import(/* @vite-ignore */ tesseractCdnUrl);
+      const createWorker = mod.createWorker || mod.default?.createWorker;
+      const worker = await createWorker('chi_sim', 1, {
+        logger: (m) => {
+          if (m.status === 'recognizing text' && onProgress) {
+            onProgress(Math.round((m.progress || 0) * 100));
+          }
+        },
+      });
+      return worker;
+    })().catch((err) => {
+      tesseractWorkerPromise = null;
+      throw err;
+    });
+  }
+  return tesseractWorkerPromise;
+}
+
+async function ocrSingleImageLocally(imageBlob, onSubProgress) {
+  const worker = await getLocalTesseractWorker(onSubProgress);
+  const { data } = await worker.recognize(imageBlob);
+  const lines = (data?.lines || []).length > 0
+    ? data.lines.map((l, idx) => ({
+        index: idx,
+        text: (l.text || '').trim(),
+        score: (l.confidence ?? 80) / 100,
+      }))
+    : (data?.text || '')
+        .split(/\r?\n/)
+        .map((t, idx) => ({ index: idx, text: t.trim(), score: 0.85 }));
+
+  return lines.filter((l) => l.text);
 }
 
 /**
@@ -229,6 +269,8 @@ async function ocrImagesWithGemini(imageBlobs, apiKey, { filterPinyin = true } =
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      mode: 'cors',
+      credentials: 'omit',
       body: JSON.stringify({
         contents: [{ parts }],
         generationConfig: { responseMimeType: 'application/json' },
@@ -250,6 +292,8 @@ async function ocrImagesWithGemini(imageBlobs, apiKey, { filterPinyin = true } =
 
 /**
  * Parse 1..3 preprocessed camera images into an article { suggestedTitle, content }.
+ * Uses stateless zero-cookie PP-OCRv6 first, and automatically falls back to
+ * on-device WASM OCR (Tesseract chi_sim) if cloud fetch is blocked!
  */
 export async function parseArticleFromImages(
   imageItems,
@@ -270,14 +314,38 @@ export async function parseArticleFromImages(
   }
 
   const pagesRows = [];
+  let useLocalFallback = false;
+
   for (let idx = 0; idx < items.length; idx++) {
+    if (!useLocalFallback) {
+      onProgress?.({
+        current: idx + 1,
+        total: items.length,
+        message: `正在识别第 ${idx + 1} / ${items.length} 张照片中的中文课文 (PP-OCRv6)…`,
+      });
+      try {
+        const rows = await ocrSingleImageWithRapidOcr(items[idx].blob, idx + 1);
+        pagesRows.push(rows);
+        continue;
+      } catch (cloudErr) {
+        console.warn('Cloud RapidOCR failed, falling back to on-device WASM OCR:', cloudErr);
+        useLocalFallback = true;
+      }
+    }
+
     onProgress?.({
       current: idx + 1,
       total: items.length,
-      message: `正在识别第 ${idx + 1} / ${items.length} 张照片中的中文课文 (PP-OCRv6)…`,
+      message: `云端直连受限，正在用设备本地引擎识别第 ${idx + 1} / ${items.length} 张照片（首次加载中文字库需数秒）…`,
     });
-    const rows = await ocrSingleImageWithRapidOcr(items[idx].blob);
-    pagesRows.push(rows);
+    const localRows = await ocrSingleImageLocally(items[idx].blob, (pct) => {
+      onProgress?.({
+        current: idx + 1,
+        total: items.length,
+        message: `正在本地识别第 ${idx + 1} / ${items.length} 张照片 (${pct}%)…`,
+      });
+    });
+    pagesRows.push(localRows);
   }
 
   return cleanOcrPagesToArticle(pagesRows, { filterPinyin });

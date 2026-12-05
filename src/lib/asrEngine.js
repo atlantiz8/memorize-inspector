@@ -1,34 +1,34 @@
-import { Client, handle_file } from '@gradio/client';
-
-let cachedGradioClient = null;
-let cachedSpaceKey = '';
-
-async function getBlackBearGradioClient(spaceId, hfToken) {
-  const key = `${spaceId}::${hfToken || ''}`;
-  if (cachedGradioClient && cachedSpaceKey === key) {
-    return cachedGradioClient;
-  }
-  const opts = hfToken ? { hf_token: hfToken.trim() } : {};
-  cachedGradioClient = await Client.connect(spaceId || 'voidful/blackbear-asr-demo', opts);
-  cachedSpaceKey = key;
-  return cachedGradioClient;
-}
+import { gradioUploadBlob, gradioCallEndpoint } from './gradioRest';
 
 /**
- * Transcribe a WAV chunk using OpenFormosa BlackBear-ASR on Hugging Face Spaces.
+ * Transcribe a WAV chunk using OpenFormosa BlackBear-ASR on Hugging Face Spaces
+ * via stateless zero-cookie REST (`credentials: 'omit'`).
  */
 export async function transcribeWithBlackBearHF(wavBlob, { spaceId, hfToken, hotwords = [] }) {
-  const client = await getBlackBearGradioClient(spaceId, hfToken);
+  const targetSpace = spaceId || 'voidful/blackbear-asr-demo';
+  const fileData = await gradioUploadBlob(
+    targetSpace,
+    wavBlob,
+    'speech.wav',
+    hfToken
+  );
+
   const hotwordStr = hotwords.slice(0, 24).join(', ');
-  const result = await client.predict('/run', {
-    audio: handle_file(wavBlob),
-    lang: '臺灣國語 Mandarin',
-    task: '轉寫 Transcribe',
-    hotwords: hotwordStr,
-    punctuation: false,
-    question: '',
-  });
-  const text = Array.isArray(result?.data) ? result.data[0] : result?.data;
+  const output = await gradioCallEndpoint(
+    targetSpace,
+    'run',
+    [
+      fileData,
+      '臺灣國語 Mandarin',
+      '轉寫 Transcribe',
+      hotwordStr,
+      false,
+      '',
+    ],
+    hfToken
+  );
+
+  const text = Array.isArray(output) ? output[0] : output;
   return typeof text === 'string' ? text.trim() : '';
 }
 
@@ -37,8 +37,13 @@ export async function transcribeWithBlackBearHF(wavBlob, { spaceId, hfToken, hot
  */
 export async function transcribeWithSelfHostedBlackBear(wavBlob, { serverUrl, hotwords = [] }) {
   const base = (serverUrl || 'http://localhost:8000').replace(/\/+$/, '');
+  const fileObj =
+    typeof File !== 'undefined'
+      ? new File([wavBlob], 'chunk.wav', { type: 'audio/wav' })
+      : wavBlob;
+
   const form = new FormData();
-  form.append('file', wavBlob, 'chunk.wav');
+  form.append('file', fileObj, 'chunk.wav');
   form.append('language', 'zh');
   form.append('punctuation', 'false');
   if (hotwords.length > 0) {
@@ -48,6 +53,8 @@ export async function transcribeWithSelfHostedBlackBear(wavBlob, { serverUrl, ho
   const res = await fetch(`${base}/transcribe`, {
     method: 'POST',
     body: form,
+    mode: 'cors',
+    credentials: 'omit',
   });
   if (!res.ok) {
     throw new Error(`Self-hosted BlackBear HTTP ${res.status}`);
@@ -99,7 +106,6 @@ export class AsrSessionOrchestrator {
     this.jobChain = Promise.resolve();
     this.blackBearFallbackTriggered = false;
 
-    // Buffer of WebSpeech text accumulated since the last BlackBear chunk commit
     this.unverifiedFinals = '';
     this.currentInterim = '';
     this.lastSpeechResultStartMs = 0;
@@ -108,9 +114,6 @@ export class AsrSessionOrchestrator {
   start() {
     this.active = true;
     const mode = this.settings.asrMode;
-
-    // On iPad/iPhone WebKit, running SpeechRecognition + getUserMedia simultaneously causes
-    // AVAudioSession mic contention. In 'hybrid' mode on iOS, let BlackBear-ASR own the mic cleanly!
     const avoidDualMicOnIOS = mode === 'hybrid' && isAppleTouchDevice();
 
     if (mode === 'webspeech' || (mode === 'hybrid' && !avoidDualMicOnIOS)) {
@@ -119,34 +122,27 @@ export class AsrSessionOrchestrator {
       } else if (mode === 'webspeech') {
         this.onStatusChange?.({
           level: 'warning',
-          message: '当前浏览器不支持 Web Speech，已自动切换至 BlackBear-ASR 模式。',
+          message: '当前浏览器不支持 Web Speech，请切换至 BlackBear-ASR 模式。',
         });
       }
     }
 
-    if (mode === 'blackbear-hf' || mode === 'hybrid') {
-      // Warm up Gradio connection in background so first VAD chunk is fast
-      getBlackBearGradioClient(this.settings.hfSpaceId, this.settings.hfToken)
-        .then(() => {
-          if (this.active) {
-            this.onStatusChange?.({
-              level: 'ready',
-              message: mode === 'hybrid'
-                ? 'BlackBear-ASR + 大马华语即时预览已就绪'
-                : 'BlackBear-ASR 台湾黑熊模型已连接',
-            });
-          }
-        })
-        .catch((err) => {
-          this.onStatusChange?.({
-            level: 'warning',
-            message: `BlackBear Space 连接提醒：${err?.message || '将在说话后重试'}`,
-          });
-        });
+    if (mode === 'hybrid') {
+      this.onStatusChange?.({
+        level: 'ready',
+        message: avoidDualMicOnIOS
+          ? 'BlackBear-ASR 平板语音监听已就绪，请开始背诵'
+          : 'BlackBear-ASR + 大马华语即时预览已就绪，请开始背诵',
+      });
+    } else if (mode === 'blackbear-hf') {
+      this.onStatusChange?.({
+        level: 'ready',
+        message: 'BlackBear-ASR 台湾黑熊模型已就绪，请开始背诵',
+      });
     } else if (mode === 'blackbear-self') {
       this.onStatusChange?.({
         level: 'ready',
-        message: `已指向自建 BlackBear 服务 (${this.settings.selfHostedUrl})`,
+        message: `已连接自建 BlackBear 服务 (${this.settings.selfHostedUrl})`,
       });
     } else {
       this.onStatusChange?.({
@@ -161,7 +157,6 @@ export class AsrSessionOrchestrator {
     if (!SpeechRec) return;
 
     const rec = new SpeechRec();
-    // Apple WebKit SpeechRecognition prefers 'zh-CN' over 'cmn-Hans-MY'
     const preferredLang = this.settings.webSpeechLang || 'cmn-Hans-MY';
     rec.lang = isAppleTouchDevice() && preferredLang === 'cmn-Hans-MY' ? 'zh-CN' : preferredLang;
     rec.continuous = true;
@@ -203,7 +198,6 @@ export class AsrSessionOrchestrator {
           this.onPartial?.(interim);
         }
       } else {
-        // Hybrid mode: WebSpeech drives instant <150ms preview while BlackBear commits VAD chunks!
         if (newlyFinal) {
           this.unverifiedFinals += newlyFinal;
         }
@@ -214,7 +208,6 @@ export class AsrSessionOrchestrator {
     };
 
     rec.onerror = (e) => {
-      // 'no-speech' and 'aborted' are benign during quiet pauses
       if (e.error && e.error !== 'no-speech' && e.error !== 'aborted') {
         console.warn('WebSpeech warning:', e.error);
       }
@@ -238,16 +231,12 @@ export class AsrSessionOrchestrator {
     }
   }
 
-  /**
-   * Called by SessionAudioController whenever a VAD speech phrase WAV is sliced.
-   */
   handleVadChunk({ wavBlob, startMs, endMs }) {
     const mode = this.settings.asrMode;
     if (mode === 'webspeech' || this.blackBearFallbackTriggered) {
       return;
     }
 
-    // Snapshot any WebSpeech text captured during this phrase in case BlackBear fails/throttles
     const backupWebSpeechText = (this.unverifiedFinals + ' ' + this.currentInterim).trim();
     this.unverifiedFinals = '';
 
@@ -260,65 +249,62 @@ export class AsrSessionOrchestrator {
 
     const hotwords = this.settings.useHotwords ? this.hotwords : [];
 
-    this.jobChain = this.jobChain
-      .then(async () => {
-        try {
-          let text = '';
-          if (mode === 'blackbear-self') {
-            text = await transcribeWithSelfHostedBlackBear(wavBlob, {
-              serverUrl: this.settings.selfHostedUrl,
-              hotwords,
-            });
-          } else {
-            text = await transcribeWithBlackBearHF(wavBlob, {
-              spaceId: this.settings.hfSpaceId,
-              hfToken: this.settings.hfToken,
-              hotwords,
-            });
-          }
-
-          if (text && !text.includes('沒有語音') && !text.includes('没有语音')) {
-            this.onTranscriptLog?.({ engine: 'BlackBear-ASR', text });
-            this.onCommit?.(text, startMs, endMs);
-            // Clear optimistic preview up to current interim
-            this.onPartial?.(this.currentInterim);
-          }
-        } catch (err) {
-          const msg = String(err?.message || err || '');
-          const isQuota = /quota|rate|exceeded|ZeroGPU/i.test(msg);
-
-          if (mode === 'hybrid' && backupWebSpeechText) {
-            // Seamless zero-interruption fallback so kid never loses recited words!
-            this.onTranscriptLog?.({ engine: 'zh-MY (备用)', text: backupWebSpeechText });
-            this.onCommit?.(backupWebSpeechText, startMs, endMs);
-            if (isQuota) {
-              this.blackBearFallbackTriggered = true;
-              this.onStatusChange?.({
-                level: 'warning',
-                message:
-                  'Hugging Face 免费 ZeroGPU 今日额度已满，已无缝切换至大马华语即时引擎（可在设置填入免费 HF Token 解锁更高额度）。',
-              });
-              return;
-            }
-          } else {
-            this.onStatusChange?.({
-              level: 'error',
-              message: isQuota
-                ? 'BlackBear HF 免费 GPU 额度暂时用尽：请在右上角「设置」填入免费 Hugging Face Token，或切换混合/自建模式。'
-                : `BlackBear 辨识异常：${msg.slice(0, 80)}`,
-            });
-          }
-        } finally {
-          this.pendingJobs = Math.max(0, this.pendingJobs - 1);
-          if (this.pendingJobs === 0 && this.active && !this.blackBearFallbackTriggered) {
-            this.onStatusChange?.({
-              level: 'ready',
-              pendingJobs: 0,
-              message: '正在聆听背诵…',
-            });
-          }
+    this.jobChain = this.jobChain.then(async () => {
+      try {
+        let text = '';
+        if (mode === 'blackbear-self') {
+          text = await transcribeWithSelfHostedBlackBear(wavBlob, {
+            serverUrl: this.settings.selfHostedUrl,
+            hotwords,
+          });
+        } else {
+          text = await transcribeWithBlackBearHF(wavBlob, {
+            spaceId: this.settings.hfSpaceId,
+            hfToken: this.settings.hfToken,
+            hotwords,
+          });
         }
-      });
+
+        if (text && !text.includes('沒有語音') && !text.includes('没有语音')) {
+          this.onTranscriptLog?.({ engine: 'BlackBear-ASR', text });
+          this.onCommit?.(text, startMs, endMs);
+          this.onPartial?.(this.currentInterim);
+        }
+      } catch (err) {
+        const msg = String(err?.message || err || '');
+        const isQuota = /quota|rate|exceeded|ZeroGPU/i.test(msg);
+
+        if (mode === 'hybrid' && backupWebSpeechText) {
+          this.onTranscriptLog?.({ engine: 'zh-MY (备用)', text: backupWebSpeechText });
+          this.onCommit?.(backupWebSpeechText, startMs, endMs);
+          if (isQuota) {
+            this.blackBearFallbackTriggered = true;
+            this.onStatusChange?.({
+              level: 'warning',
+              message:
+                'Hugging Face 免费 GPU 今日额度已满，已自动切换至大马华语即时引擎。',
+            });
+            return;
+          }
+        } else {
+          this.onStatusChange?.({
+            level: 'error',
+            message: isQuota
+              ? 'BlackBear 免费 GPU 额度暂时用尽：可在右上角「设置」填入免费 HF Token 或切换浏览器语音模式。'
+              : `BlackBear 辨识异常：${msg.slice(0, 90)}`,
+          });
+        }
+      } finally {
+        this.pendingJobs = Math.max(0, this.pendingJobs - 1);
+        if (this.pendingJobs === 0 && this.active && !this.blackBearFallbackTriggered) {
+          this.onStatusChange?.({
+            level: 'ready',
+            pendingJobs: 0,
+            message: '正在聆听背诵…',
+          });
+        }
+      }
+    });
   }
 
   async stopAndFlush() {
@@ -333,7 +319,6 @@ export class AsrSessionOrchestrator {
       this.recognition = null;
     }
     this.onPartial?.('');
-    // Wait for any in-flight BlackBear-ASR phrase requests to complete before finalizing score!
     await this.jobChain;
   }
 }

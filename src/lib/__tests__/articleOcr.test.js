@@ -1,7 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import { cleanOcrPagesToArticle, MAX_ARTICLE_IMAGES } from '../articleOcr';
+import { resolveGradioBaseUrl } from '../gradioRest';
 
 describe('Camera Photo-to-Article OCR Cleaner', () => {
+  it('resolves Hugging Face Space IDs directly to .hf.space URLs without extra API calls', () => {
+    expect(resolveGradioBaseUrl('voidful/blackbear-asr-demo')).toBe(
+      'https://voidful-blackbear-asr-demo.hf.space'
+    );
+    expect(resolveGradioBaseUrl('RapidAI/RapidOCRv3')).toBe(
+      'https://rapidai-rapidocrv3.hf.space'
+    );
+  });
   it('enforces max 3 images constant', () => {
     expect(MAX_ARTICLE_IMAGES).toBe(3);
   });
