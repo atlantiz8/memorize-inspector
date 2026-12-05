@@ -13,11 +13,13 @@ function pickSupportedMimeType() {
 }
 
 /**
- * Records the whole session for Parent Mistake Clip Replay and reports mic volume.
+ * Session clock, plus (when `record`) the whole-session recording for Parent Mistake
+ * Clip Replay and the mic volume meter.
  */
 export class SessionAudioController {
-  constructor({ onVolume }) {
+  constructor({ onVolume, record = true }) {
     this.onVolume = onVolume;
+    this.record = record;
     this.stream = null;
     this.mediaRecorder = null;
     this.recordedParts = [];
@@ -26,10 +28,14 @@ export class SessionAudioController {
     this.sourceNode = null;
     this.startedAt = 0;
     this.active = false;
-    this.micReleased = false;
   }
 
   async start() {
+    if (!this.record) {
+      this.startedAt = performance.now();
+      this.active = true;
+      return;
+    }
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
@@ -77,29 +83,6 @@ export class SessionAudioController {
     this.silentGain.connect(this.audioCtx.destination);
   }
 
-  /**
-   * Give the microphone to the browser's SpeechRecognition (Android Chrome cannot
-   * share it). Audio recorded so far is kept for parent replay.
-   */
-  releaseMic() {
-    if (this.micReleased) return;
-    this.micReleased = true;
-    try {
-      if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-        this.mediaRecorder.stop();
-      }
-      if (this.processorNode) {
-        this.processorNode.onaudioprocess = null;
-        this.processorNode.disconnect();
-      }
-      if (this.sourceNode) this.sourceNode.disconnect();
-    } catch {
-      // ignore
-    }
-    this.stream?.getTracks().forEach((t) => t.stop());
-    this.onVolume?.(0);
-  }
-
   getElapsedMs() {
     if (!this.startedAt) return 0;
     return Math.round(performance.now() - this.startedAt);
@@ -109,6 +92,7 @@ export class SessionAudioController {
     if (!this.active) return null;
     this.active = false;
     const endElapsedMs = this.getElapsedMs();
+    if (!this.record) return { audioBlob: null, durationMs: endElapsedMs };
 
     const fullAudioBlob = await new Promise((resolve) => {
       if (!this.mediaRecorder || this.mediaRecorder.state === 'inactive') {

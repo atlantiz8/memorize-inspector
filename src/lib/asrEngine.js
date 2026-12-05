@@ -1,3 +1,12 @@
+const INTERIM_TAIL_CHARS = 2;
+const MIN_COMMIT_CHARS = 3;
+// Android Chrome may keep an utterance open long after the child stops; text unchanged this long is settled
+const INTERIM_SETTLE_MS = 1200;
+
+export function isAndroid() {
+  return typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+}
+
 export function isWebSpeechSupported() {
   return typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 }
@@ -8,20 +17,21 @@ export function isWebSpeechSupported() {
  * listens in zh-CN; the fuzzy pinyin aligner absorbs the Malaysian accent.
  */
 export class WebSpeechSession {
-  constructor({ getElapsedMs, onCommit, onPartial, onStatusChange, onTranscriptLog, onMicConflict }) {
+  constructor({ getElapsedMs, onCommit, onPartial, onStatusChange, onTranscriptLog }) {
     this.getElapsedMs = getElapsedMs;
     this.onCommit = onCommit;
     this.onPartial = onPartial;
     this.onStatusChange = onStatusChange;
     this.onTranscriptLog = onTranscriptLog;
-    this.onMicConflict = onMicConflict;
 
     this.active = false;
     this.fatal = false;
     this.recognition = null;
-    this.resultCount = 0;
-    this.currentInterim = '';
+    // Text of the utterance Chrome is still recognising, and how much of it is already committed
+    this.utterance = '';
+    this.committedLen = 0;
     this.phraseStartMs = 0;
+    this.settleTimer = null;
   }
 
   start() {
@@ -53,11 +63,7 @@ export class WebSpeechSession {
 
   /** Ends listening; the phrase still in progress counts as said. */
   stop() {
-    if (this.active && this.currentInterim.trim()) {
-      const nowMs = this.getElapsedMs?.() || 0;
-      this.onCommit?.(this.currentInterim.trim(), this.phraseStartMs || nowMs, nowMs);
-      this.currentInterim = '';
-    }
+    if (this.active) this._endUtterance(this.utterance);
     this.active = false;
     if (this.recognition) {
       this.recognition.onend = null;
@@ -75,13 +81,14 @@ export class WebSpeechSession {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     const rec = new SpeechRec();
     rec.lang = 'zh-CN';
-    rec.continuous = true;
+    // Android Chrome in continuous mode holds back zh-CN results until the session ends;
+    // one-utterance sessions stream live and onend starts the next one.
+    rec.continuous = !isAndroid();
     rec.interimResults = true;
     rec.maxAlternatives = 1;
 
     rec.onresult = (event) => {
       if (!this.active) return;
-      const nowMs = this.getElapsedMs?.() || 0;
       let interim = '';
       let newlyFinal = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -90,22 +97,26 @@ export class WebSpeechSession {
         if (res.isFinal) newlyFinal += txt;
         else interim += txt;
       }
-      this.resultCount += 1;
 
-      const finalText = newlyFinal.trim();
-      if (finalText) {
-        const startMs = Math.max(0, this.phraseStartMs || nowMs - 1800);
-        this.phraseStartMs = nowMs;
-        this.onTranscriptLog?.({ engine: '浏览器听写', text: finalText });
-        this.onCommit?.(finalText, startMs, nowMs);
-        this.currentInterim = '';
-        this.onPartial?.('');
+      if (newlyFinal.trim()) {
+        this.onTranscriptLog?.({ engine: '浏览器听写', text: newlyFinal.trim() });
+        this._endUtterance(newlyFinal.trim());
         return;
       }
-      if (!this.currentInterim && interim) this.phraseStartMs = nowMs;
-      this.currentInterim = interim;
-      if (interim) this.onTranscriptLog?.({ engine: '浏览器听写', text: interim.trim() });
-      this.onPartial?.(interim);
+      if (!this.utterance && interim) this.phraseStartMs = this.getElapsedMs?.() || 0;
+      this.utterance = interim.trim();
+      if (this.utterance) this.onTranscriptLog?.({ engine: '浏览器听写', text: this.utterance });
+      // Android Chrome may not finalise for a whole paragraph, so commit the settled part as it grows;
+      // Chrome still revises the last couple of characters.
+      const stableLen = this.utterance.length - INTERIM_TAIL_CHARS;
+      if (stableLen - this.committedLen >= MIN_COMMIT_CHARS) this._commitThrough(stableLen);
+      this.onPartial?.(this.utterance.slice(this.committedLen));
+      clearTimeout(this.settleTimer);
+      this.settleTimer = setTimeout(() => {
+        if (!this.active) return;
+        this._commitThrough(this.utterance.length);
+        this.onPartial?.('');
+      }, INTERIM_SETTLE_MS);
     };
 
     rec.onerror = (e) => {
@@ -113,7 +124,10 @@ export class WebSpeechSession {
       if (!err || err === 'no-speech' || err === 'aborted') return;
       console.warn('WebSpeech error:', err);
       if (err === 'audio-capture') {
-        this.onMicConflict?.('audio-capture');
+        this.onStatusChange?.({
+          level: 'error',
+          message: '麦克风被其他程序占用，语音识别听不到声音。请关闭其他录音或通话程序后重试。',
+        });
         return;
       }
       if (err === 'not-allowed' || err === 'service-not-allowed') {
@@ -135,7 +149,9 @@ export class WebSpeechSession {
 
     // Chrome ends continuous recognition after silences; keep it alive for the whole recitation.
     rec.onend = () => {
-      if (!this.active || this.fatal) return;
+      if (!this.active) return;
+      this._endUtterance(this.utterance);
+      if (this.fatal) return;
       try {
         rec.start();
       } catch {
@@ -144,5 +160,23 @@ export class WebSpeechSession {
     };
 
     return rec;
+  }
+
+  _commitThrough(len) {
+    const fresh = this.utterance.slice(this.committedLen, len).trim();
+    this.committedLen = Math.max(this.committedLen, len);
+    if (!fresh) return;
+    const nowMs = this.getElapsedMs?.() || 0;
+    this.onCommit?.(fresh, Math.max(0, this.phraseStartMs || nowMs - 1800), nowMs);
+    this.phraseStartMs = nowMs;
+  }
+
+  _endUtterance(finalText) {
+    clearTimeout(this.settleTimer);
+    this.utterance = finalText || '';
+    this._commitThrough(this.utterance.length);
+    this.utterance = '';
+    this.committedLen = 0;
+    this.onPartial?.('');
   }
 }

@@ -13,11 +13,7 @@ import {
 } from 'lucide-react';
 import { RecitationTracker } from '../lib/aligner';
 import { SessionAudioController } from '../lib/audioRecorder';
-import { WebSpeechSession } from '../lib/asrEngine';
-
-// Speech the mic meter hears with no recognition result means the recorder is starving SpeechRecognition
-const MIC_CONFLICT_SPEECH_MS = 4000;
-const SPEECH_VOLUME = 0.07;
+import { WebSpeechSession, isAndroid } from '../lib/asrEngine';
 
 function formatDuration(ms) {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -127,20 +123,7 @@ export default function ReciteArena({ article, settings, onCompleteAttempt, onOp
     setElapsedMs(0);
 
     let audioCtrl;
-    let asr;
-    let speechHeardMs = 0;
-    let lastVolumeAt = 0;
-    const handOverMic = () => {
-      if (!audioCtrl || audioCtrl.micReleased) return;
-      audioCtrl.releaseMic();
-      asr.restart();
-      setAsrStatus({
-        level: 'warning',
-        message: '本机不能同时录音与语音识别，已改为只做语音识别（本次之后的部分无录音回放）。',
-      });
-    };
-
-    asr = new WebSpeechSession({
+    const asr = new WebSpeechSession({
       getElapsedMs: () => audioCtrl?.getElapsedMs() || 0,
       onCommit: (text, startMs, endMs) => {
         setSnapshot(tracker.commitTranscript(text, startMs, endMs));
@@ -150,25 +133,25 @@ export default function ReciteArena({ article, settings, onCompleteAttempt, onOp
       },
       onStatusChange: (st) => setAsrStatus(st),
       onTranscriptLog: (entry) => setLastHeard(entry),
-      onMicConflict: handOverMic,
     });
 
+    // Android gives the mic to the page's recorder and the speech recogniser then hears only
+    // silence (no error is raised), so Android sessions are not recorded.
+    const recordAudio = !isAndroid();
     audioCtrl = new SessionAudioController({
-      onVolume: (v) => {
-        setVolume(v);
-        const now = performance.now();
-        const dt = lastVolumeAt ? now - lastVolumeAt : 0;
-        lastVolumeAt = now;
-        if (v >= SPEECH_VOLUME && asr.resultCount === 0) {
-          speechHeardMs += dt;
-          if (speechHeardMs >= MIC_CONFLICT_SPEECH_MS) handOverMic();
-        }
-      },
+      record: recordAudio,
+      onVolume: (v) => setVolume(v),
     });
 
     try {
       await audioCtrl.start();
       asr.start();
+      if (!recordAudio) {
+        setAsrStatus({
+          level: 'ready',
+          message: '语音识别已启动，请开始背诵（安卓平板不能同时录音，本次没有录音回放）',
+        });
+      }
       audioCtrlRef.current = audioCtrl;
       asrRef.current = asr;
       setPhase('reciting');

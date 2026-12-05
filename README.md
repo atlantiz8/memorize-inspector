@@ -25,7 +25,9 @@ Built specifically for **Malaysian Chinese (大马华语)** speakers, using the 
 
 Recognition runs in Chrome / Edge through the Web Speech API in `zh-CN`. Chrome has no Malaysian Mandarin locale (`cmn-Hans-MY` returns nothing), so the fuzzy pinyin aligner absorbs the accent instead.
 
-On Android Chrome the mic cannot feed both the replay recorder and speech recognition. When the app hears speech but gets no recognition results for about 4 seconds, it stops recording and gives the mic to speech recognition; replay then covers only the part recorded before that.
+Android Chrome in continuous mode holds back Chinese results until the session ends, so on Android the app runs one-utterance sessions back to back and commits each phrase's settled text as it grows. Android also gives the mic to the page's own recorder, and the speech recogniser then hears only silence without raising an error, so sessions on Android are not recorded and have no parent replay.
+
+`speech-test.html` (next to the app) runs speech recognition alone and logs every event, for diagnosing a device.
 
 ---
 

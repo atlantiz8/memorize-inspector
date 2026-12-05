@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>语音识别诊断</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; background: #fafaf9; color: #1c1917; }
+  h1 { font-size: 20px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; align-items: center; }
+  button, select { font-size: 17px; padding: 10px 16px; border-radius: 10px; border: 1px solid #a8a29e; background: #fff; }
+  button.primary { background: #059669; color: #fff; border-color: #059669; }
+  #heard { font-size: 26px; min-height: 40px; padding: 10px; background: #fff; border: 1px solid #e7e5e4; border-radius: 10px; }
+  #log { font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; background: #1c1917; color: #e7e5e4; padding: 10px; border-radius: 10px; min-height: 200px; }
+  #info { font-size: 13px; color: #57534e; }
+</style>
+</head>
+<body>
+<h1>语音识别诊断</h1>
+<p id="info"></p>
+<div class="row">
+  <label>语言 <select id="lang">
+    <option>zh-CN</option><option>cmn-Hans-CN</option><option>zh-TW</option><option>zh</option><option>en-US</option>
+  </select></label>
+  <label><input type="checkbox" id="continuous" checked /> 连续</label>
+</div>
+<div class="row">
+  <button class="primary" id="start">开始识别（只用语音识别）</button>
+  <button id="stop">停止</button>
+  <button id="mic">测试麦克风</button>
+  <button id="copy">复制记录</button>
+</div>
+<div id="heard"></div>
+<p>说几句话后，把下面的记录复制给开发者。</p>
+<div id="log"></div>
+<script>
+  const logEl = document.getElementById('log');
+  const heardEl = document.getElementById('heard');
+  const t0 = performance.now();
+  const log = (msg) => {
+    logEl.textContent += `[${((performance.now() - t0) / 1000).toFixed(1)}s] ${msg}\n`;
+  };
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  document.getElementById('info').textContent =
+    `${navigator.userAgent} | SpeechRecognition: ${SR ? (window.SpeechRecognition ? 'SpeechRecognition' : 'webkitSpeechRecognition') : '不支持'}`;
+  log(`page loaded, online=${navigator.onLine}`);
+
+  let rec = null;
+  document.getElementById('start').onclick = () => {
+    if (!SR) return log('浏览器不支持 SpeechRecognition');
+    rec?.abort();
+    rec = new SR();
+    rec.lang = document.getElementById('lang').value;
+    rec.continuous = document.getElementById('continuous').checked;
+    rec.interimResults = true;
+    for (const ev of ['start', 'audiostart', 'soundstart', 'speechstart', 'speechend', 'soundend', 'audioend', 'end', 'nomatch']) {
+      rec.addEventListener(ev, () => log(ev));
+    }
+    rec.onerror = (e) => log(`ERROR ${e.error} ${e.message || ''}`);
+    rec.onresult = (e) => {
+      let text = '';
+      for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
+      const last = e.results[e.results.length - 1];
+      heardEl.textContent = text;
+      log(`result final=${last.isFinal} "${last[0].transcript}"`);
+    };
+    try {
+      rec.start();
+      log(`start() lang=${rec.lang} continuous=${rec.continuous}`);
+    } catch (err) {
+      log(`start() threw ${err.name}: ${err.message}`);
+    }
+  };
+  document.getElementById('stop').onclick = () => { rec?.stop(); log('stop()'); };
+  document.getElementById('mic').onclick = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ctx = new AudioContext();
+      const an = ctx.createAnalyser();
+      ctx.createMediaStreamSource(stream).connect(an);
+      const buf = new Float32Array(an.fftSize);
+      let peak = 0;
+      const end = performance.now() + 3000;
+      log('mic ok, speak for 3 seconds…');
+      while (performance.now() < end) {
+        an.getFloatTimeDomainData(buf);
+        for (const v of buf) peak = Math.max(peak, Math.abs(v));
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      stream.getTracks().forEach((t) => t.stop());
+      ctx.close();
+      log(`mic peak level ${peak.toFixed(3)} (说话时应大于 0.05)`);
+    } catch (err) {
+      log(`mic failed ${err.name}: ${err.message}`);
+    }
+  };
+  document.getElementById('copy').onclick = async () => {
+    const text = `${document.getElementById('info').textContent}\n${logEl.textContent}`;
+    try { await navigator.clipboard.writeText(text); log('已复制'); } catch { log('复制失败，请截图'); }
+  };
+</script>
+</body>
+</html>
