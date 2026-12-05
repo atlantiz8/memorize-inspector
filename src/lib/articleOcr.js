@@ -1,4 +1,5 @@
 import { gradioUploadBlob, gradioCallEndpoint } from './gradioRest';
+import { enhanceDocumentPixels, suggestArticleCropFromPixels } from './imageEnhancer';
 
 const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 const PINYIN_TONE_RE = /[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü]/i;
@@ -11,18 +12,18 @@ const RAPID_OCR_SPACE = 'https://rapidai-rapidocrv3.hf.space';
 
 /**
  * Load an image File/Blob, apply optional rotation (0/90/180/270), resize max
- * side to <= 1600px so 12MP tablet camera photos upload fast while staying crisp,
- * and return { blob, previewUrl, width, height }.
+ * side to <= 1600px, compute an auto-suggested main-article crop box (excluding
+ * side-notes & spine shadows), and render the cropped + shadow-enhanced OCR Blob.
  */
-export async function preprocessCameraImage(fileOrBlob, rotationDeg = 0, maxSide = 1600) {
+export async function preparePhotoWithAutoCrop(
+  fileOrBlob,
+  rotationDeg = 0,
+  autoEnhance = true,
+  maxSide = 1600
+) {
   const bitmapUrl = URL.createObjectURL(fileOrBlob);
   try {
-    const img = await new Promise((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('无法读取所选图片'));
-      el.src = bitmapUrl;
-    });
+    const img = await loadImageElement(bitmapUrl);
 
     const normRot = ((rotationDeg % 360) + 360) % 360;
     const swapAxes = normRot === 90 || normRot === 270;
@@ -38,7 +39,7 @@ export async function preprocessCameraImage(fileOrBlob, rotationDeg = 0, maxSide
     canvas.width = swapAxes ? drawH : drawW;
     canvas.height = swapAxes ? drawW : drawH;
 
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -48,24 +49,94 @@ export async function preprocessCameraImage(fileOrBlob, rotationDeg = 0, maxSide
     ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
     ctx.restore();
 
-    const jpegBlob = await new Promise((resolve, reject) => {
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('图片压缩失败'))),
-        'image/jpeg',
-        0.86
-      );
-    });
+    const baseImgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const suggestedCrop = suggestArticleCropFromPixels(
+      baseImgData.data,
+      canvas.width,
+      canvas.height
+    );
 
-    const previewUrl = URL.createObjectURL(jpegBlob);
+    const baseBlob = await canvasToJpegBlob(canvas, 0.9);
+    const baseUrl = URL.createObjectURL(baseBlob);
+
+    const rendered = await renderCroppedEnhancedBlob(
+      baseUrl,
+      suggestedCrop,
+      autoEnhance
+    );
+
     return {
-      blob: jpegBlob,
-      previewUrl,
-      width: canvas.width,
-      height: canvas.height,
+      baseBlob,
+      baseUrl,
+      baseWidth: canvas.width,
+      baseHeight: canvas.height,
+      suggestedCrop,
+      crop: { ...suggestedCrop },
+      blob: rendered.blob,
+      previewUrl: rendered.previewUrl,
     };
   } finally {
     URL.revokeObjectURL(bitmapUrl);
   }
+}
+
+/**
+ * Given an oriented `baseUrl`, percentage `crop` `{ x, y, width, height }`, and
+ * `autoEnhance` flag, extract the cropped region and optionally run local
+ * illumination shadow-removal + unsharp contrast enhancement.
+ */
+export async function renderCroppedEnhancedBlob(baseUrl, crop, autoEnhance = true) {
+  const img = await loadImageElement(baseUrl);
+  const fullW = img.naturalWidth || img.width;
+  const fullH = img.naturalHeight || img.height;
+
+  const xPct = Math.max(0, Math.min(95, Number(crop?.x ?? 0)));
+  const yPct = Math.max(0, Math.min(95, Number(crop?.y ?? 0)));
+  const wPct = Math.max(5, Math.min(100 - xPct, Number(crop?.width ?? 100)));
+  const hPct = Math.max(5, Math.min(100 - yPct, Number(crop?.height ?? 100)));
+
+  const sx = Math.round((xPct / 100) * fullW);
+  const sy = Math.round((yPct / 100) * fullH);
+  const sw = Math.max(16, Math.round((wPct / 100) * fullW));
+  const sh = Math.max(16, Math.round((hPct / 100) * fullH));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = sw;
+  canvas.height = sh;
+
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, sw, sh);
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  if (autoEnhance) {
+    const imgData = ctx.getImageData(0, 0, sw, sh);
+    const cleaned = enhanceDocumentPixels(imgData.data, sw, sh);
+    ctx.putImageData(new ImageData(cleaned, sw, sh), 0, 0);
+  }
+
+  const blob = await canvasToJpegBlob(canvas, 0.88);
+  const previewUrl = URL.createObjectURL(blob);
+  return { blob, previewUrl, width: sw, height: sh };
+}
+
+function loadImageElement(src) {
+  return new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('无法读取所选图片'));
+    el.src = src;
+  });
+}
+
+function canvasToJpegBlob(canvas, quality = 0.88) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('图片处理失败'))),
+      'image/jpeg',
+      quality
+    );
+  });
 }
 
 /**

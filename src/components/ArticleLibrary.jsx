@@ -16,18 +16,28 @@ import {
   CheckCircle2,
   Loader2,
   AlertCircle,
+  Crop as CropIcon,
+  SunMedium,
 } from 'lucide-react';
 import { encodeShareAssignment } from '../lib/storage';
 import { parseArticle } from '../lib/aligner';
 import {
   MAX_ARTICLE_IMAGES,
-  preprocessCameraImage,
+  preparePhotoWithAutoCrop,
+  renderCroppedEnhancedBlob,
   parseArticleFromImages,
 } from '../lib/articleOcr';
+import PhotoCropModal from './PhotoCropModal';
 
 function defaultDateTitle() {
   const now = new Date();
   return `课本背诵 (${now.getMonth() + 1}月${now.getDate()}日)`;
+}
+
+function revokePhotoUrls(p) {
+  if (!p) return;
+  if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
+  if (p.baseUrl) URL.revokeObjectURL(p.baseUrl);
 }
 
 export default function ArticleLibrary({
@@ -44,21 +54,21 @@ export default function ArticleLibrary({
   const [editing, setEditing] = useState(null); // null | { id?, title, category, content }
   const [copiedShareId, setCopiedShareId] = useState(null);
 
-  // Up to 3 camera/gallery photos state: [{ id, rawFile, rotation, blob, previewUrl }]
+  // Up to 3 camera/gallery photos state:
+  // [{ id, rawFile, rotation, baseUrl, suggestedCrop, crop, blob, previewUrl }]
   const [photos, setPhotos] = useState([]);
+  const [autoEnhance, setAutoEnhance] = useState(true);
   const [filterPinyin, setFilterPinyin] = useState(true);
-  const [ocrStatus, setOcrStatus] = useState(null); // null | { loading: bool, message: string, error?: bool }
+  const [croppingPhotoId, setCroppingPhotoId] = useState(null);
+  const [ocrStatus, setOcrStatus] = useState(null);
 
   const cameraInputRef = useRef(null);
   const galleryInputRef = useRef(null);
 
   const todayStr = new Date().toDateString();
 
-  // Cleanup preview object URLs
   const clearPhotos = (list) => {
-    (list || []).forEach((p) => {
-      if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
-    });
+    (list || []).forEach(revokePhotoUrls);
   };
 
   useEffect(() => {
@@ -72,6 +82,7 @@ export default function ArticleLibrary({
   const closeEditor = () => {
     clearPhotos(photos);
     setPhotos([]);
+    setCroppingPhotoId(null);
     setOcrStatus(null);
     setEditing(null);
   };
@@ -93,22 +104,34 @@ export default function ArticleLibrary({
     }
 
     const slice = incoming.slice(0, remainingSlots);
-    setOcrStatus({ loading: true, message: '正在优化照片清晰度…' });
+    setOcrStatus({
+      loading: true,
+      message: '正在智能框选正文区域并去除纸面阴影…',
+    });
 
     try {
       const processed = [];
       for (const file of slice) {
-        const res = await preprocessCameraImage(file, 0);
+        const res = await preparePhotoWithAutoCrop(file, 0, autoEnhance);
         processed.push({
           id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           rawFile: file,
           rotation: 0,
-          blob: res.blob,
-          previewUrl: res.previewUrl,
+          ...res,
         });
       }
-      setPhotos((prev) => [...prev, ...processed]);
-      setOcrStatus(null);
+      setPhotos((prev) => {
+        const next = [...prev, ...processed];
+        // If only 1 photo was just captured, let user see the auto-cropped preview card
+        // with one-tap '裁剪去旁注' ready if they want to adjust!
+        return next;
+      });
+      setOcrStatus({
+        loading: false,
+        error: false,
+        message:
+          '✨ 已自动去阴影增亮并框选正文！若页面含有旁注/生词表，请点照片上的「裁剪去旁注」微调绿框后再解析。',
+      });
     } catch (err) {
       setOcrStatus({
         loading: false,
@@ -118,22 +141,80 @@ export default function ArticleLibrary({
     }
   };
 
-  const handleRotatePhoto = async (photoId) => {
-    const target = photos.find((p) => p.id === photoId);
-    if (!target) return;
-    const nextRot = (target.rotation + 90) % 360;
+  const handleToggleAutoEnhance = async (nextVal) => {
+    setAutoEnhance(nextVal);
+    if (photos.length === 0) return;
+
+    setOcrStatus({
+      loading: true,
+      message: nextVal ? '正在开启去阴影增亮增强…' : '正在恢复原图色彩…',
+    });
 
     try {
-      const res = await preprocessCameraImage(target.rawFile, nextRot);
+      const updated = await Promise.all(
+        photos.map(async (p) => {
+          const rendered = await renderCroppedEnhancedBlob(p.baseUrl, p.crop, nextVal);
+          if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
+          return {
+            ...p,
+            blob: rendered.blob,
+            previewUrl: rendered.previewUrl,
+          };
+        })
+      );
+      setPhotos(updated);
+      setOcrStatus(null);
+    } catch {
+      setOcrStatus(null);
+    }
+  };
+
+  const handleApplyCrop = async (photoId, newCrop) => {
+    const target = photos.find((p) => p.id === photoId);
+    if (!target) return;
+
+    try {
+      const rendered = await renderCroppedEnhancedBlob(
+        target.baseUrl,
+        newCrop,
+        autoEnhance
+      );
       setPhotos((prev) =>
         prev.map((p) => {
           if (p.id !== photoId) return p;
           if (p.previewUrl) URL.revokeObjectURL(p.previewUrl);
           return {
             ...p,
+            crop: newCrop,
+            blob: rendered.blob,
+            previewUrl: rendered.previewUrl,
+          };
+        })
+      );
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRotatePhoto = async (photoId) => {
+    const target = photos.find((p) => p.id === photoId);
+    if (!target) return;
+    const nextRot = (target.rotation + 90) % 360;
+
+    try {
+      const res = await preparePhotoWithAutoCrop(
+        target.rawFile,
+        nextRot,
+        autoEnhance
+      );
+      setPhotos((prev) =>
+        prev.map((p) => {
+          if (p.id !== photoId) return p;
+          revokePhotoUrls(p);
+          return {
+            ...p,
             rotation: nextRot,
-            blob: res.blob,
-            previewUrl: res.previewUrl,
+            ...res,
           };
         })
       );
@@ -156,7 +237,7 @@ export default function ArticleLibrary({
   const handleRemovePhoto = (photoId) => {
     setPhotos((prev) => {
       const target = prev.find((p) => p.id === photoId);
-      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      revokePhotoUrls(target);
       return prev.filter((p) => p.id !== photoId);
     });
   };
@@ -165,7 +246,7 @@ export default function ArticleLibrary({
     if (photos.length === 0) return;
     setOcrStatus({
       loading: true,
-      message: `正在识别第 1 / ${photos.length} 张照片…`,
+      message: `正在识别第 1 / ${photos.length} 张已裁剪照片…`,
     });
 
     try {
@@ -179,7 +260,7 @@ export default function ArticleLibrary({
         setOcrStatus({
           loading: false,
           error: true,
-          message: '未能在照片中识别出清晰的中文课文，请确认光线充足或旋转照片方向后重试。',
+          message: '未能在框选区域识别出中文课文，请检查裁剪框或光线后重试。',
         });
         return;
       }
@@ -190,14 +271,14 @@ export default function ArticleLibrary({
           ? prev.title
           : result.suggestedTitle || defaultDateTitle(),
         content: prev?.content?.trim()
-          ? `${prev.content.trim()}\n${result.content}`
+          ? `${prev.content.trim()}\n\n${result.content}`
           : result.content,
       }));
 
       setOcrStatus({
         loading: false,
         error: false,
-        message: `✅ 已成功从 ${photos.length} 张照片提取课文！请核对下方文字后点击保存即可开始背诵。`,
+        message: `✅ 已成功从 ${photos.length} 张裁剪增强图片提取课文并自动分段！核对无误即可保存开背。`,
       });
     } catch (err) {
       setOcrStatus({
@@ -233,6 +314,10 @@ export default function ArticleLibrary({
     closeEditor();
   };
 
+  const activeCroppingIndex = photos.findIndex((p) => p.id === croppingPhotoId);
+  const activeCroppingPhoto =
+    activeCroppingIndex >= 0 ? photos[activeCroppingIndex] : null;
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -241,7 +326,7 @@ export default function ArticleLibrary({
             📚 每日背诵课文库
           </h2>
           <p className="text-xs sm:text-sm text-stone-500">
-            直接用平板/手机拍下课本（最多 3 页自动拼接识别），或手动粘贴课文。
+            平板拍照自动去阴影增亮 + 智能框选正文排除旁注（最多 3 张照片自动拼接分段）。
           </p>
         </div>
 
@@ -282,7 +367,7 @@ export default function ArticleLibrary({
         >
           <div className="flex items-center justify-between">
             <h3 className="font-bold text-slate-900 text-base sm:text-lg">
-              {editing.id ? '编辑课文' : '📷 拍照识别 / 添加新背诵课文'}
+              {editing.id ? '编辑课文' : '📷 拍照智能裁边增强 · 导入课文'}
             </h3>
             <button
               type="button"
@@ -293,21 +378,20 @@ export default function ArticleLibrary({
             </button>
           </div>
 
-          {/* Camera & Multi-Photo OCR Box (Up to 3 images) */}
+          {/* Camera & Multi-Photo Smart Scanner Box (Up to 3 images) */}
           <div className="rounded-2xl bg-emerald-50/50 border border-emerald-200/80 p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="font-semibold text-sm text-emerald-950 flex items-center gap-1.5">
                   <Camera className="w-4 h-4 text-emerald-600" />
-                  拍摄课本页面自动转成文字（已选 {photos.length} / {MAX_ARTICLE_IMAGES} 张）
+                  拍摄课本页面（已选 {photos.length} / {MAX_ARTICLE_IMAGES} 张）
                 </div>
                 <p className="text-xs text-stone-600 mt-0.5">
-                  支持连拍最多 3 页课文，系统会按第 1→3 页顺序自动识别并过滤头顶汉语拼音。
+                  自动去除书页暗影、避开窄栏旁注；点照片可手动拖动绿框精准排除生词表或习题。
                 </p>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                {/* Hidden Native Camera Input (opens rear tablet/phone camera directly) */}
                 <input
                   ref={cameraInputRef}
                   type="file"
@@ -319,7 +403,6 @@ export default function ArticleLibrary({
                     e.target.value = '';
                   }}
                 />
-                {/* Hidden Gallery Multi-Select Input */}
                 <input
                   ref={galleryInputRef}
                   type="file"
@@ -359,13 +442,23 @@ export default function ArticleLibrary({
                 {photos.map((p, idx) => (
                   <div
                     key={p.id}
-                    className="relative rounded-xl bg-white border border-stone-200 p-2 shadow-2xs flex flex-col justify-between"
+                    className="relative rounded-xl bg-white border border-stone-200 p-2.5 shadow-2xs flex flex-col justify-between"
                   >
-                    <div className="flex items-center justify-between mb-1.5 px-1">
+                    <div className="flex items-center justify-between mb-2">
                       <span className="text-xs font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-md">
                         第 {idx + 1} 页
                       </span>
+
                       <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setCroppingPhotoId(p.id)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-semibold transition cursor-pointer"
+                          title="拖动边框排除课本旁注、词语注释或多余段落"
+                        >
+                          <CropIcon className="w-3 h-3" /> 裁剪去旁注
+                        </button>
+
                         {photos.length > 1 && (
                           <>
                             <button
@@ -388,14 +481,16 @@ export default function ArticleLibrary({
                             </button>
                           </>
                         )}
+
                         <button
                           type="button"
                           onClick={() => handleRotatePhoto(p.id)}
                           className="p-1 rounded hover:bg-stone-100 text-stone-600 cursor-pointer"
-                          title="旋转 90°（如果照片横了请点此转正）"
+                          title="旋转 90°"
                         >
                           <RotateCw className="w-3.5 h-3.5" />
                         </button>
+
                         <button
                           type="button"
                           onClick={() => handleRemovePhoto(p.id)}
@@ -407,28 +502,51 @@ export default function ArticleLibrary({
                       </div>
                     </div>
 
-                    <img
-                      src={p.previewUrl}
-                      alt={`第 ${idx + 1} 页预览`}
-                      className="w-full h-36 object-contain rounded-lg bg-stone-50"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => setCroppingPhotoId(p.id)}
+                      className="group relative w-full h-40 rounded-lg bg-stone-100 overflow-hidden border border-stone-200/80 cursor-pointer"
+                      title="点击微调裁剪框"
+                    >
+                      <img
+                        src={p.previewUrl}
+                        alt={`第 ${idx + 1} 页增强预览`}
+                        className="w-full h-full object-contain"
+                      />
+                      <span className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded bg-slate-900/75 text-white text-[10px] font-medium">
+                        {autoEnhance ? '✨ 去阴影白底' : '原图色彩'} · 点图微调范围
+                      </span>
+                    </button>
                   </div>
                 ))}
               </div>
             )}
 
-            {/* OCR Options & Trigger Button */}
+            {/* Enhancement + Pinyin Options & Trigger Button */}
             {photos.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <label className="flex items-center gap-2 text-xs text-stone-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={filterPinyin}
-                    onChange={(e) => setFilterPinyin(e.target.checked)}
-                    className="accent-emerald-600"
-                  />
-                  自动过滤华小课本头顶汉语拼音与页码
-                </label>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-emerald-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoEnhance}
+                      onChange={(e) => handleToggleAutoEnhance(e.target.checked)}
+                      className="accent-emerald-600"
+                    />
+                    <SunMedium className="w-3.5 h-3.5 text-amber-600" />
+                    自动去阴影增亮（增强模糊标点）
+                  </label>
+
+                  <label className="flex items-center gap-1.5 text-xs text-stone-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={filterPinyin}
+                      onChange={(e) => setFilterPinyin(e.target.checked)}
+                      className="accent-emerald-600"
+                    />
+                    过滤头顶汉语拼音与页码
+                  </label>
+                </div>
 
                 <button
                   type="button"
@@ -444,7 +562,7 @@ export default function ArticleLibrary({
                   ) : (
                     <>
                       <Sparkles className="w-4 h-4 text-amber-300" />
-                      一键解析 {photos.length} 张照片成课文
+                      一键解析 {photos.length} 张裁剪图片成课文
                     </>
                   )}
                 </button>
@@ -461,8 +579,12 @@ export default function ArticleLibrary({
                     : 'bg-emerald-100/80 border border-emerald-300 text-emerald-950'
                 }`}
               >
-                {ocrStatus.error && <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />}
-                {ocrStatus.loading && <Loader2 className="w-4 h-4 shrink-0 animate-spin text-emerald-600" />}
+                {ocrStatus.error && (
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                )}
+                {ocrStatus.loading && (
+                  <Loader2 className="w-4 h-4 shrink-0 animate-spin text-emerald-600" />
+                )}
                 <span>{ocrStatus.message}</span>
               </div>
             )}
@@ -475,7 +597,7 @@ export default function ArticleLibrary({
               </label>
               <input
                 type="text"
-                placeholder="例如：匆匆（第一段）/ 课本第12课"
+                placeholder="例如：相信【记叙文】 / 课本第12课"
                 value={editing.title}
                 onChange={(e) =>
                   setEditing({ ...editing, title: e.target.value })
@@ -490,7 +612,7 @@ export default function ArticleLibrary({
               </label>
               <input
                 type="text"
-                placeholder="华小课文 / 古诗"
+                placeholder="华小课文 / 记叙文"
                 value={editing.category}
                 onChange={(e) =>
                   setEditing({ ...editing, category: e.target.value })
@@ -502,12 +624,12 @@ export default function ArticleLibrary({
 
           <div>
             <label className="block text-xs font-semibold text-stone-600 mb-1">
-              识别出的课文正文（可在此直接修改个别错别字或删减不需背诵的段落）*
+              识别出的课文正文（自动保留自然分段，可在此微调文字）*
             </label>
             <textarea
-              rows={7}
+              rows={8}
               required
-              placeholder="拍照点击「一键解析」后，课文会自动出现在这里；也可以直接手动粘贴……"
+              placeholder="拍照点击「一键解析」后，分好段落的课文会自动出现在这里……"
               value={editing.content}
               onChange={(e) =>
                 setEditing({ ...editing, content: e.target.value })
@@ -644,6 +766,17 @@ export default function ArticleLibrary({
           );
         })}
       </div>
+
+      {/* Interactive Crop Modal */}
+      {activeCroppingPhoto && (
+        <PhotoCropModal
+          photo={activeCroppingPhoto}
+          pageNumber={activeCroppingIndex + 1}
+          onApplyCrop={handleApplyCrop}
+          onRotate90={handleRotatePhoto}
+          onClose={() => setCroppingPhotoId(null)}
+        />
+      )}
     </div>
   );
 }

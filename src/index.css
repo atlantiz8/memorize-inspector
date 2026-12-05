@@ -23,3 +23,17 @@
 .cursor-tile-active {
   animation: cursorPulse 1.6s infinite ease-in-out;
 }
+
+/* Larger finger-friendly handles for react-image-crop on iPad & Android tablets */
+.ReactCrop__drag-handle {
+  width: 18px !important;
+  height: 18px !important;
+  background-color: #10b981 !important;
+  border: 2px solid #ffffff !important;
+  border-radius: 9999px !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.ReactCrop__crop-selection {
+  border: 2px solid #10b981 !important;
+}
