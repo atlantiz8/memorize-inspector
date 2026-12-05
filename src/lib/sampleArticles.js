@@ -7,19 +7,14 @@ export const SAMPLE_ARTICLES = [
     createdAt: '2026-12-05T08:00:00.000Z',
   },
   {
-    id: 'sample-匆匆',
-    title: '匆匆（节选）· 朱自清',
-    category: '华小/独中美文',
-    content:
-      '燕子去了，有再来的时候；杨柳枯了，有再青的时候；桃花谢了，有再开的时候。\n但是，聪明的，你告诉我，我们的日子为什么一去不复返呢？\n去的尽管去了，来的尽管来着；去来的中间，又怎样地匆匆呢？',
+    id: 'sample-jingyesi',
+    title: '静夜思 · 李白',
+    category: '古诗必背',
+    content: '床前明月光，疑是地上霜。\n举头望明月，低头思故乡。',
     createdAt: '2026-12-05T08:05:00.000Z',
   },
-  {
-    id: 'sample-勸學',
-    title: '明日歌 · 钱福',
-    category: '每日晨读',
-    content:
-      '明日复明日，明日何其多。\n我生待明日，万事成蹉跎。\n世人若被明日累，春去秋来老将至。\n朝看水东流，暮看日西坠。\n百年明日能几何？请君听我明日歌。',
-    createdAt: '2026-12-05T08:10:00.000Z',
-  },
 ];
+
+// Bump when the samples change, so libraries saved before the change get the new set once
+export const SAMPLES_VERSION = 2;
+export const RETIRED_SAMPLE_IDS = ['sample-匆匆', 'sample-勸學'];

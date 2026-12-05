@@ -1,7 +1,8 @@
-import { SAMPLE_ARTICLES } from './sampleArticles';
+import { RETIRED_SAMPLE_IDS, SAMPLE_ARTICLES, SAMPLES_VERSION } from './sampleArticles';
 
 const ARTICLES_KEY = 'mi_articles_v1';
 const SETTINGS_KEY = 'mi_settings_v1';
+const SAMPLES_VERSION_KEY = 'mi_samples_version';
 const DB_NAME = 'memorize_inspector_db';
 const DB_VERSION = 1;
 const ATTEMPTS_STORE = 'attempts';
@@ -45,10 +46,20 @@ export function loadArticles() {
   try {
     const raw = localStorage.getItem(ARTICLES_KEY);
     if (!raw) {
-      localStorage.setItem(ARTICLES_KEY, JSON.stringify(SAMPLE_ARTICLES));
+      saveArticles(SAMPLE_ARTICLES);
+      localStorage.setItem(SAMPLES_VERSION_KEY, String(SAMPLES_VERSION));
       return SAMPLE_ARTICLES;
     }
-    return JSON.parse(raw);
+    let articles = JSON.parse(raw);
+    if (Number(localStorage.getItem(SAMPLES_VERSION_KEY) || 1) < SAMPLES_VERSION) {
+      // Swap the old samples for the current ones; the parent's own articles stay
+      const kept = articles.filter((a) => !RETIRED_SAMPLE_IDS.includes(a.id));
+      const added = SAMPLE_ARTICLES.filter((s) => !kept.some((a) => a.id === s.id));
+      articles = [...kept, ...added];
+      saveArticles(articles);
+      localStorage.setItem(SAMPLES_VERSION_KEY, String(SAMPLES_VERSION));
+    }
+    return articles;
   } catch {
     return SAMPLE_ARTICLES;
   }
